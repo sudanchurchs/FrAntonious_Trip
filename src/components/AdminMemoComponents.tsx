@@ -492,8 +492,8 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
     setEditingMemberId(null);
     setEditError('');
     setTransferringMemberId(member.id);
-    setTransferBusDraft(getMemberBus(member, reg));
-    setTransferColorDraft(getMemberColor(member, reg));
+    setTransferBusDraft(getMemberBus(member, reg) ?? 'bus1');
+    setTransferColorDraft(getMemberColor(member, reg) ?? 'pink');
     setTransferError('');
   };
 
@@ -533,7 +533,9 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
   const handleSaveMemberName = async (memberId: string, originalName: string) => {
     if (isSavingName) return;
     const trimmed = editNameDraft.trim().replace(/\s+/g, ' ');
-    const validation = validateAdminMemberName(trimmed);
+    const validation = validateAdminMemberName(trimmed, {
+      allowTwoWords: Boolean(reg.isServant),
+    });
     if (!validation.valid) {
       setEditError(validation.message);
       return;
@@ -590,6 +592,11 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
           <span className="font-mono-num text-[11px] text-[#5C5349]" dir="ltr">
             {reg.timestamp || '—'}
           </span>
+          {reg.isServant && (
+            <span className="inline-flex items-center rounded border border-[#D4B896] bg-[#FAF4EC] px-2 py-0.5 text-[10px] font-extrabold text-[#7C4518]">
+              خادم مسؤول رحلة
+            </span>
+          )}
           {reg.isTest && (
             <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
               اختبار ضغط
@@ -722,7 +729,7 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
                           <Pencil className="h-2.5 w-2.5" />
                           <span>تعديل</span>
                         </button>
-                        {!m.cancelled && (
+                        {!m.cancelled && !reg.isServant && (
                           <button
                             type="button"
                             disabled={isDeletingThisReg}
@@ -738,9 +745,13 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
                             <span>نقل 🔄</span>
                           </button>
                         )}
-                        {m.isMain && (
+                        {reg.isServant ? (
+                          <span className="rounded border border-[#DFD2C0] bg-[#FAF4EC] px-1.5 py-0.5 text-[11px] font-bold text-[#7C4518]">
+                            خادم
+                          </span>
+                        ) : m.isMain ? (
                           <span className="text-xs font-normal text-[#6B6155]">(الرئيسي)</span>
-                        )}
+                        ) : null}
                         {isDuplicateName && (
                           <button
                             type="button"
@@ -755,28 +766,32 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
                       </div>
                     )}
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5C5349]">
-                      <span
-                        className={`font-mono-num ${
-                          isDuplicatePhone
-                            ? 'rounded bg-red-200/90 px-1.5 py-0.5 font-extrabold text-red-950'
-                            : ''
-                        }`}
-                        dir="ltr"
-                      >
-                        {m.phone}
-                      </span>
-                      {isDuplicatePhone && (
-                        <button
-                          type="button"
-                          onClick={() => onQuickFilterText(m.phone)}
-                          title="اضغط لعرض كل الحجوزات التي تحمل هذا الرقم ومقارنتها"
-                          className="inline-flex items-center gap-1 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white transition-colors hover:bg-red-700 whitespace-nowrap cursor-pointer"
-                        >
-                          <AlertTriangle className="h-3 w-3 shrink-0" />
-                          <span>رقم مكرر (×{phoneDupCount})</span>
-                        </button>
+                      {m.phone && (
+                        <>
+                          <span
+                            className={`font-mono-num ${
+                              isDuplicatePhone
+                                ? 'rounded bg-red-200/90 px-1.5 py-0.5 font-extrabold text-red-950'
+                                : ''
+                            }`}
+                            dir="ltr"
+                          >
+                            {m.phone}
+                          </span>
+                          {isDuplicatePhone && (
+                            <button
+                              type="button"
+                              onClick={() => onQuickFilterText(m.phone)}
+                              title="اضغط لعرض كل الحجوزات التي تحمل هذا الرقم ومقارنتها"
+                              className="inline-flex items-center gap-1 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white transition-colors hover:bg-red-700 whitespace-nowrap cursor-pointer"
+                            >
+                              <AlertTriangle className="h-3 w-3 shrink-0" />
+                              <span>رقم مكرر (×{phoneDupCount})</span>
+                            </button>
+                          )}
+                          <span aria-hidden="true">·</span>
+                        </>
                       )}
-                      <span aria-hidden="true">·</span>
                       <span
                         className={`font-bold ${
                           m.cancelled
@@ -803,21 +818,25 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
                           </>
                         );
                       })()}
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
-                          mColorMeta
-                            ? mColorMeta.badgeClass
-                            : 'border-[#E4DDD2] bg-[#FAF8F4] text-[#1E1A16]'
-                        }`}
-                      >
-                        <span>{LABELS.buses[mBus]}</span>
-                        <span aria-hidden="true">•</span>
-                        {mColorMeta && (
-                          <span className={`h-2 w-2 rounded-xs ${mColorMeta.swatchClass}`} />
-                        )}
-                        <span>{LABELS.colors[mColor]}</span>
-                      </span>
+                      {mBus && mColor && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
+                              mColorMeta
+                                ? mColorMeta.badgeClass
+                                : 'border-[#E4DDD2] bg-[#FAF8F4] text-[#1E1A16]'
+                            }`}
+                          >
+                            <span>{LABELS.buses[mBus]}</span>
+                            <span aria-hidden="true">•</span>
+                            {mColorMeta && (
+                              <span className={`h-2 w-2 rounded-xs ${mColorMeta.swatchClass}`} />
+                            )}
+                            <span>{LABELS.colors[mColor]}</span>
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -891,7 +910,8 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
                         نقل الفرد (الباص / القروب اللوني):
                       </p>
                       <span className="text-[11px] text-[#6B6155]">
-                        الحالي: {LABELS.buses[mBus]} • قروب {LABELS.colors[mColor]}
+                        الحالي: {mBus ? LABELS.buses[mBus] : 'بدون باص'} •{' '}
+                        {mColor ? `قروب ${LABELS.colors[mColor]}` : 'بدون قروب'}
                       </span>
                     </div>
 
@@ -1011,7 +1031,14 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
 
       {/* Bus & Color */}
       <td className="px-4 py-3.5 whitespace-nowrap">
-        {mixedAssignments ? (
+        {reg.isServant && !primaryBus && !primaryColor ? (
+          <div className="space-y-1">
+            <span className="inline-flex items-center rounded-md border border-[#DFD2C0] bg-[#FAF4EC] px-2.5 py-1 text-xs font-extrabold text-[#7C4518]">
+              خادم مسؤول رحلة
+            </span>
+            <p className="text-xs text-[#7B7165]">بدون باص أو قروب</p>
+          </div>
+        ) : mixedAssignments ? (
           <div className="space-y-1">
             <p className="font-bold text-[#7C4518]">متعدد (حسب كل فرد)</p>
             <div className="space-y-0.5 text-[11px] text-[#4E463D]">
@@ -1028,7 +1055,7 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
                       {m.name.split(' ')[0]}:
                     </span>
                     <span>
-                      {LABELS.buses[mBus]} · {LABELS.colors[mColor]}
+                      {mBus ? LABELS.buses[mBus] : '—'} · {mColor ? LABELS.colors[mColor] : '—'}
                     </span>
                   </p>
                 );
@@ -1038,20 +1065,28 @@ export const RegistrationTableRow = memo(function RegistrationTableRow({
           </div>
         ) : (
           <>
-            <p className="font-bold text-[#1E1A16]">{LABELS.buses[primaryBus]}</p>
-            <p className="mt-1">
-              <span
-                className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs font-bold ${
-                  colorMeta
-                    ? colorMeta.badgeClass
-                    : 'border-[#E4DDD2] bg-[#FAF8F4] text-[#4E463D]'
-                }`}
-              >
-                {colorMeta && <span className={`h-2.5 w-2.5 rounded-xs ${colorMeta.swatchClass}`} />}
-                <span>قروب {LABELS.colors[primaryColor]}</span>
-              </span>
+            <p className="font-bold text-[#1E1A16]">
+              {primaryBus ? LABELS.buses[primaryBus] : '—'}
             </p>
-            <p className="mt-1 text-xs text-[#7B7165]">{reg.isGroup ? 'مجموعة' : 'فردي'}</p>
+            {primaryColor && (
+              <p className="mt-1">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs font-bold ${
+                    colorMeta
+                      ? colorMeta.badgeClass
+                      : 'border-[#E4DDD2] bg-[#FAF8F4] text-[#4E463D]'
+                  }`}
+                >
+                  {colorMeta && (
+                    <span className={`h-2.5 w-2.5 rounded-xs ${colorMeta.swatchClass}`} />
+                  )}
+                  <span>قروب {LABELS.colors[primaryColor]}</span>
+                </span>
+              </p>
+            )}
+            <p className="mt-1 text-xs text-[#7B7165]">
+              {reg.isServant ? 'خادم' : reg.isGroup ? 'مجموعة' : 'فردي'}
+            </p>
           </>
         )}
       </td>

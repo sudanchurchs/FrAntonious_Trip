@@ -28,10 +28,11 @@ interface FlatParticipantRow {
   phone: string;
   age: number | null;
   isMain: boolean;
+  isServant: boolean;
   paid: boolean;
   cancelled: boolean;
-  bus: BusKey;
-  colorGroup: ColorGroupKey;
+  bus?: BusKey;
+  colorGroup?: ColorGroupKey;
   recipientLabel: string;
   paymentLabel: string;
 }
@@ -125,6 +126,7 @@ export function AdminPdfExportModal({
           phone: canExportPhones ? m.phone : '',
           age: calculateAgeFromBirthDate(m.birthDate),
           isMain: m.isMain,
+          isServant: Boolean(reg.isServant),
           paid: m.paid,
           cancelled: m.cancelled,
           bus: getMemberBus(m, reg),
@@ -186,8 +188,10 @@ export function AdminPdfExportModal({
       ];
     }
 
+    const unassignedServantRows = flatRows.filter((r) => !r.bus || !r.colorGroup);
+
     if (groupMode === 'by_bus') {
-      return BUS_LIST.map((bus) => {
+      const busSections = BUS_LIST.map((bus) => {
         const rows = flatRows.filter((r) => r.bus === bus.key);
         const cap = capacities.buses[bus.key];
         return buildSection(
@@ -198,10 +202,23 @@ export function AdminPdfExportModal({
           rows
         );
       });
+      const noBusRows = flatRows.filter((r) => !r.bus);
+      if (noBusRows.length > 0) {
+        busSections.push(
+          buildSection(
+            'servants_no_bus',
+            'كشف الخدام المسؤولين عن الرحلة',
+            `العدد: ${noBusRows.length} خادم (بدون باص محدد)`,
+            '#7C4518',
+            noBusRows
+          )
+        );
+      }
+      return busSections;
     }
 
     if (groupMode === 'by_color') {
-      return COLOR_GROUP_LIST.map((group) => {
+      const colorSections = COLOR_GROUP_LIST.map((group) => {
         const rows = flatRows.filter((r) => r.colorGroup === group.key);
         const cap = capacities.colors[group.key];
         return buildSection(
@@ -212,6 +229,19 @@ export function AdminPdfExportModal({
           rows
         );
       });
+      const noColorRows = flatRows.filter((r) => !r.colorGroup);
+      if (noColorRows.length > 0) {
+        colorSections.push(
+          buildSection(
+            'servants_no_color',
+            'كشف الخدام المسؤولين عن الرحلة',
+            `العدد: ${noColorRows.length} خادم (بدون قروب لوني)`,
+            '#7C4518',
+            noColorRows
+          )
+        );
+      }
+      return colorSections;
     }
 
     // bus_then_color
@@ -230,6 +260,17 @@ export function AdminPdfExportModal({
           )
         );
       }
+    }
+    if (unassignedServantRows.length > 0) {
+      result.push(
+        buildSection(
+          'servants_unassigned',
+          'كشف الخدام المسؤولين عن الرحلة',
+          `العدد: ${unassignedServantRows.length} خادم`,
+          '#7C4518',
+          unassignedServantRows
+        )
+      );
     }
     return result;
   }, [flatRows, groupMode, capacities]);
@@ -418,23 +459,27 @@ export function AdminPdfExportModal({
                             className="px-2 py-1.5 font-mono-num text-[11px] text-[#4E463D] tabular-nums whitespace-nowrap"
                             dir="ltr"
                           >
-                            {row.phone}
+                            {row.phone || '—'}
                           </td>
                         )}
                         <td className="px-2 py-1.5 text-center font-mono-num text-[11px] text-[#4E463D] tabular-nums">
                           {row.age !== null ? row.age : '—'}
                         </td>
                         <td className="px-2 py-1.5 text-[11px] text-[#1E1A16] whitespace-nowrap">
-                          {LABELS.buses[row.bus]}
+                          {row.bus ? LABELS.buses[row.bus] : row.isServant ? 'خادم' : '—'}
                         </td>
                         <td className="px-2 py-1.5 text-[11px] font-semibold whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1">
-                            <span
-                              className="inline-block h-2 w-2 rounded-xs shrink-0"
-                              style={{ backgroundColor: COLOR_HEX_MAP[row.colorGroup] }}
-                            />
-                            <span>{LABELS.colors[row.colorGroup]}</span>
-                          </span>
+                          {row.colorGroup ? (
+                            <span className="inline-flex items-center gap-1">
+                              <span
+                                className="inline-block h-2 w-2 rounded-xs shrink-0"
+                                style={{ backgroundColor: COLOR_HEX_MAP[row.colorGroup] }}
+                              />
+                              <span>{LABELS.colors[row.colorGroup]}</span>
+                            </span>
+                          ) : (
+                            <span className="text-[#7B7165]">—</span>
+                          )}
                         </td>
                         <td className="px-2 py-1.5 text-[11px] font-bold whitespace-nowrap">
                           <span

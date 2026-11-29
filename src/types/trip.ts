@@ -21,10 +21,11 @@ export interface RegistrationRecord {
   requestId?: string;
   seqNo?: number;
   isTest?: boolean;
+  isServant?: boolean;
   isGroup: boolean;
   members: MemberRecord[];
-  bus: BusKey;
-  colorGroup: ColorGroupKey;
+  bus?: BusKey;
+  colorGroup?: ColorGroupKey;
   recipient: RecipientKey;
   paymentMethod: PaymentMethodKey;
   timestamp: string;

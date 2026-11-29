@@ -62,17 +62,24 @@ export function normalizeColorGroupKey(raw: unknown): ColorGroupKey {
 }
 
 export function normalizeRegistrationRecord(reg: RegistrationRecord): RegistrationRecord {
+  const isServant = Boolean(reg.isServant);
   const migratedPinkMembers = getMigratedPinkMemberSet();
-  const fallbackBus: BusKey = reg.bus === 'bus2' ? 'bus2' : 'bus1';
+  const rawRegBus: BusKey | undefined =
+    reg.bus === 'bus2' ? 'bus2' : reg.bus === 'bus1' ? 'bus1' : undefined;
+  const fallbackBus: BusKey | undefined = isServant ? rawRegBus : (rawRegBus ?? 'bus1');
+
   const normalizedMembers = reg.members.map((member) => {
     const rawColor = member.colorGroup ?? reg.colorGroup;
     const rawLower = String(rawColor ?? '').trim().toLowerCase();
     const isMigratedPinkMember = migratedPinkMembers.has(normalizeArabicText(member.name));
-    const nextColor: ColorGroupKey =
-      isMigratedPinkMember && (!rawLower || rawLower === 'red' || rawLower === 'أحمر')
+    const nextColor: ColorGroupKey | undefined = isServant
+      ? rawLower
+        ? normalizeColorGroupKey(rawColor)
+        : undefined
+      : isMigratedPinkMember && (!rawLower || rawLower === 'red' || rawLower === 'أحمر')
         ? 'pink'
         : normalizeColorGroupKey(rawColor);
-    const nextBus: BusKey =
+    const nextBus: BusKey | undefined =
       member.bus === 'bus2' ? 'bus2' : member.bus === 'bus1' ? 'bus1' : fallbackBus;
 
     return {
@@ -83,26 +90,36 @@ export function normalizeRegistrationRecord(reg: RegistrationRecord): Registrati
   });
 
   const primaryBus = normalizedMembers[0]?.bus ?? fallbackBus;
-  const primaryColor = normalizedMembers[0]?.colorGroup ?? normalizeColorGroupKey(reg.colorGroup);
+  const primaryColor = isServant
+    ? normalizedMembers[0]?.colorGroup ??
+      (reg.colorGroup ? normalizeColorGroupKey(reg.colorGroup) : undefined)
+    : normalizedMembers[0]?.colorGroup ?? normalizeColorGroupKey(reg.colorGroup);
 
   return {
     ...reg,
+    isServant: isServant || undefined,
     bus: primaryBus,
     colorGroup: primaryColor,
     members: normalizedMembers,
   };
 }
 
-export function getMemberBus(member: MemberRecord, reg: RegistrationRecord): BusKey {
-  return member.bus ?? reg.bus;
+export function getMemberBus(member: MemberRecord, reg: RegistrationRecord): BusKey | undefined {
+  const raw = member.bus ?? reg.bus;
+  return raw === 'bus1' || raw === 'bus2' ? raw : undefined;
 }
 
-export function getMemberColor(member: MemberRecord, reg: RegistrationRecord): ColorGroupKey {
-  return normalizeColorGroupKey(member.colorGroup ?? reg.colorGroup);
+export function getMemberColor(
+  member: MemberRecord,
+  reg: RegistrationRecord
+): ColorGroupKey | undefined {
+  const raw = member.colorGroup ?? reg.colorGroup;
+  if (!raw) return undefined;
+  return normalizeColorGroupKey(raw);
 }
 
 export function hasMixedMemberAssignments(reg: RegistrationRecord): boolean {
-  if (reg.members.length <= 1) return false;
+  if (reg.isServant || reg.members.length <= 1) return false;
   const firstBus = getMemberBus(reg.members[0], reg);
   const firstColor = getMemberColor(reg.members[0], reg);
   return reg.members.some(
@@ -183,19 +200,57 @@ export function validateTripleName(rawName: string): ValidationResult {
 }
 
 /**
- * Validates edited member name in Admin Panel: requires at least 3 words (اسم ثلاثي على الأقل).
+ * Validates a servant name (at least 2 words of Arabic/Latin letters, 2+ chars each).
  */
-export function validateAdminMemberName(rawName: string): ValidationResult {
+export function validateServantName(rawName: string): ValidationResult {
   const trimmed = rawName.trim().replace(/\s+/g, ' ');
   if (!trimmed) {
     return { valid: false, message: 'يرجى إدخال الاسم' };
   }
 
   const parts = trimmed.split(' ').filter(Boolean);
-  if (parts.length < 3) {
+  const validWordPattern = /^[\u0621-\u064Aa-zA-Z]{2,}$/;
+
+  for (const part of parts) {
+    if (!validWordPattern.test(part)) {
+      return {
+        valid: false,
+        message: 'الاسم يجب أن يحتوي على حروف فقط بدون أرقام أو رموز (حرفين على الأقل لكل اسم)',
+      };
+    }
+  }
+
+  if (parts.length < 2) {
     return {
       valid: false,
-      message: 'الاسم يجب أن يكون ثلاثياً على الأقل (3 كلمات مفصولة بمسافة)',
+      message: 'يرجى كتابة الاسم الكامل (اسمين على الأقل مفصولين بمسافة)',
+    };
+  }
+
+  return { valid: true, message: '' };
+}
+
+/**
+ * Validates edited member name in Admin Panel: requires at least 3 words (or 2+ words for servants).
+ */
+export function validateAdminMemberName(
+  rawName: string,
+  options?: { allowTwoWords?: boolean }
+): ValidationResult {
+  const trimmed = rawName.trim().replace(/\s+/g, ' ');
+  if (!trimmed) {
+    return { valid: false, message: 'يرجى إدخال الاسم' };
+  }
+
+  const minWords = options?.allowTwoWords ? 2 : 3;
+  const parts = trimmed.split(' ').filter(Boolean);
+  if (parts.length < minWords) {
+    return {
+      valid: false,
+      message:
+        minWords === 2
+          ? 'الاسم يجب أن يكون من كلمتين على الأقل مفصولتين بمسافة'
+          : 'الاسم يجب أن يكون ثلاثياً على الأقل (3 كلمات مفصولة بمسافة)',
     };
   }
 
@@ -438,11 +493,11 @@ export function getCapacityCounts(
       const mBus = getMemberBus(member, reg);
       const mColor = getMemberColor(member, reg);
       if (member.paid) {
-        if (mBus in busConfirmed) busConfirmed[mBus]++;
-        if (mColor in colorConfirmed) colorConfirmed[mColor]++;
+        if (mBus && mBus in busConfirmed) busConfirmed[mBus]++;
+        if (mColor && mColor in colorConfirmed) colorConfirmed[mColor]++;
       } else {
-        if (mBus in busPending) busPending[mBus]++;
-        if (mColor in colorPending) colorPending[mColor]++;
+        if (mBus && mBus in busPending) busPending[mBus]++;
+        if (mColor && mColor in colorPending) colorPending[mColor]++;
       }
     }
   }
@@ -575,14 +630,28 @@ export function buildWhatsAppDetails(
   const hasMixed = hasMixedMemberAssignments(data);
   let message = '';
 
-  if (hasMixed) {
+  if (data.isServant) {
+    const phoneLine = mainMember.phone ? `\nرقم الهاتف: ${mainMember.phone}` : '';
+    message =
+      `سلام و نعمة\n` +
+      `تسجيل خادم (مسؤول رحلة)\n` +
+      `الاسم: ${mainMember.name}${phoneLine}\n` +
+      `الإجمالي: ${totalPrice} جنيه\n` +
+      `المسؤول المستلم: ${recipientName}\n` +
+      `طريقة الدفع: ${paymentName}\n` +
+      `كود الحجز: ${data.id}`;
+  } else if (hasMixed) {
     const memberLines = data.members
       .map((m) => {
         const mBus = getMemberBus(m, data);
         const mColor = getMemberColor(m, data);
         const mAge = calculateAgeFromBirthDate(m.birthDate);
         const agePart = mAge !== null ? `العمر: ${formatAgeArabic(mAge)} | ` : '';
-        return `- ${m.name} (${agePart}${LABELS.buses[mBus]} | قروب ${LABELS.colors[mColor]})`;
+        const assignmentPart =
+          mBus && mColor
+            ? `${LABELS.buses[mBus]} | قروب ${LABELS.colors[mColor]}`
+            : 'بدون باص أو قروب';
+        return `- ${m.name} (${agePart}${assignmentPart})`;
       })
       .join('\n');
 
@@ -607,6 +676,10 @@ export function buildWhatsAppDetails(
           })
           .join('، ')}`
       : '';
+    const busColorLine =
+      mainBus && mainColor
+        ? `\nالباص: ${LABELS.buses[mainBus]} | المجموعة: ${LABELS.colors[mainColor]}`
+        : '';
 
     message =
       `سلام و نعمة\n` +
@@ -615,8 +688,7 @@ export function buildWhatsAppDetails(
       `عدد الأفراد: ${totalPersons}${companionsNames}\n` +
       `الإجمالي: ${totalPrice} جنيه\n` +
       `المسؤول المستلم: ${recipientName}\n` +
-      `طريقة الدفع: ${paymentName}\n` +
-      `الباص: ${LABELS.buses[mainBus]} | المجموعة: ${LABELS.colors[mainColor]}\n` +
+      `طريقة الدفع: ${paymentName}${busColorLine}\n` +
       `كود الحجز: ${data.id}`;
   }
 
@@ -701,13 +773,13 @@ export function exportRegistrationsToCSV(
       const rowValues = [
         r.id,
         m.name,
-        ...(includePhones ? [m.phone] : []),
+        ...(includePhones ? [m.phone || ''] : []),
         m.birthDate || '',
         mAge !== null ? mAge : '',
-        m.isMain ? 'رئيسي' : 'مرافق',
+        r.isServant ? 'خادم' : m.isMain ? 'رئيسي' : 'مرافق',
         statusText,
-        LABELS.buses[mBus] || mBus,
-        LABELS.colors[mColor] || mColor,
+        mBus ? LABELS.buses[mBus] || mBus : '—',
+        mColor ? LABELS.colors[mColor] || mColor : '—',
         LABELS.recipients[r.recipient] || '',
         LABELS.payments[r.paymentMethod] || r.paymentMethod,
         paidAmount,
@@ -912,14 +984,14 @@ export function exportRegistrationsToExcel(
       memberRows.push({
         'كود الحجز': r.id,
         'الاسم الثلاثي': m.name,
-        ...(includePhones ? { 'رقم الهاتف': m.phone } : {}),
+        ...(includePhones ? { 'رقم الهاتف': m.phone || '—' } : {}),
         'تاريخ الميلاد': m.birthDate || '—',
         العمر: mAge !== null ? mAge : '—',
-        الصفة: m.isMain ? 'مشترك رئيسي' : 'مرافق',
+        الصفة: r.isServant ? 'خادم (مسؤول رحلة)' : m.isMain ? 'مشترك رئيسي' : 'مرافق',
         'حالة الفرد': statusText,
-        الباص: LABELS.buses[mBus] || mBus,
-        'القروب اللوني': LABELS.colors[mColor] || mColor,
-        'نوع الحجز': r.isGroup ? 'مجموعة' : 'فردي',
+        الباص: mBus ? LABELS.buses[mBus] || mBus : '—',
+        'القروب اللوني': mColor ? LABELS.colors[mColor] || mColor : '—',
+        'نوع الحجز': r.isServant ? 'خادم' : r.isGroup ? 'مجموعة' : 'فردي',
         'المسؤول المستلم': LABELS.recipients[r.recipient] || '',
         'طريقة الدفع': LABELS.payments[r.paymentMethod] || r.paymentMethod,
         'المدفوع (جنيه)': paidAmount,

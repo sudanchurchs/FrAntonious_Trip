@@ -548,11 +548,13 @@ export async function createRegistrationInSheets(
       recipient: record.recipient,
       paymentMethod: record.paymentMethod,
       isTest: Boolean(extra?.isTest ?? record.isTest),
+      isServant: Boolean(record.isServant),
       secret: extra?.secret ?? '',
       registration: {
         ...record,
         requestId,
         isTest: Boolean(extra?.isTest ?? record.isTest),
+        isServant: Boolean(record.isServant),
       },
     },
     onRetryStatus,

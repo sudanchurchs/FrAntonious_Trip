@@ -997,7 +997,9 @@ export function RegistrationView({
                 <p className="mt-1 font-bold text-[#1E1A16]">
                   {hasMixedMemberAssignments(confirmedBooking)
                     ? 'متعدد (موضح لكل فرد أدناه)'
-                    : `${LABELS.buses[confirmedBooking.bus]} · قروب ${LABELS.colors[confirmedBooking.colorGroup]}`}
+                    : confirmedBooking.bus && confirmedBooking.colorGroup
+                      ? `${LABELS.buses[confirmedBooking.bus]} · قروب ${LABELS.colors[confirmedBooking.colorGroup]}`
+                      : '—'}
                 </p>
               </div>
               <div>
@@ -1042,14 +1044,16 @@ export function RegistrationView({
                             ({m.isMain ? 'المشترك الرئيسي' : 'مرافق'})
                           </span>
                         </span>
-                        <span className="inline-flex items-center gap-1 rounded border border-[#E4DDD2] bg-white px-2 py-0.5 text-xs font-semibold text-[#4E463D]">
-                          <span>{LABELS.buses[mBus]}</span>
-                          <span aria-hidden="true">·</span>
-                          {mColorMeta && (
-                            <span className={`h-2 w-2 rounded-xs ${mColorMeta.swatchClass}`} />
-                          )}
-                          <span>قروب {LABELS.colors[mColor]}</span>
-                        </span>
+                        {mBus && mColor && (
+                          <span className="inline-flex items-center gap-1 rounded border border-[#E4DDD2] bg-white px-2 py-0.5 text-xs font-semibold text-[#4E463D]">
+                            <span>{LABELS.buses[mBus]}</span>
+                            <span aria-hidden="true">·</span>
+                            {mColorMeta && (
+                              <span className={`h-2 w-2 rounded-xs ${mColorMeta.swatchClass}`} />
+                            )}
+                            <span>قروب {LABELS.colors[mColor]}</span>
+                          </span>
+                        )}
                       </div>
                       <span className="font-mono-num text-xs text-[#4E463D]" dir="ltr">
                         {m.phone}

@@ -63,10 +63,11 @@ import {
   type SheetsApiResponse,
 } from './services/sheetsApi';
 import { RegistrationView, type SubmitBookingResult } from './components/RegistrationView';
+import { ServantRegistrationView } from './components/ServantRegistrationView';
 import { AdminAuthGate } from './components/AdminAuthGate';
 import { AdminPanelView } from './components/AdminPanelView';
 
-type ActiveView = 'public' | 'admin';
+type ActiveView = 'public' | 'servants' | 'admin';
 
 function loadInitialRegistrations(): RegistrationRecord[] {
   try {
@@ -96,6 +97,26 @@ function loadInitialWhatsAppConfig(): WhatsAppConfig {
 function isAdminUrlPresent(): boolean {
   const params = new URLSearchParams(window.location.search);
   return params.get('admin') === 'true' || window.location.hash === '#admin';
+}
+
+function isServantsUrlPresent(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  const servantsParam = (params.get('servants') || '').toLowerCase();
+  const roleParam = (params.get('role') || '').toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  return (
+    servantsParam === 'true' ||
+    servantsParam === '1' ||
+    roleParam === 'servants' ||
+    roleParam === 'servant' ||
+    hash === '#servants'
+  );
+}
+
+function resolveInitialView(): ActiveView {
+  if (isAdminUrlPresent()) return 'admin';
+  if (isServantsUrlPresent()) return 'servants';
+  return 'public';
 }
 
 function loadAdminSession(): RecipientKey | null {
@@ -147,9 +168,7 @@ function loadInitialCapacityLimits(): CapacityLimits {
 }
 
 export default function App() {
-  const [activeView, setActiveView] = useState<ActiveView>(() =>
-    isAdminUrlPresent() ? 'admin' : 'public'
-  );
+  const [activeView, setActiveView] = useState<ActiveView>(resolveInitialView);
   const [authenticatedOrganizer, setAuthenticatedOrganizer] = useState<RecipientKey | null>(
     loadAdminSession
   );
@@ -531,8 +550,7 @@ export default function App() {
     if (visitTrackedRef.current) return;
     visitTrackedRef.current = true;
 
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('admin') || window.location.hash === '#admin') {
+    if (isAdminUrlPresent() || isServantsUrlPresent()) {
       return;
     }
 
@@ -624,6 +642,13 @@ export default function App() {
         window.removeEventListener('online', handleResumePublic);
         document.removeEventListener('visibilitychange', handleResumePublic);
       };
+    }
+
+    if (activeView === 'servants') {
+      // Servants page: fetch registrations once on open for duplicate-name check only;
+      // never depends on public registrationClosed or bus/color availability polling.
+      void syncFromSheets(undefined, true, 'list');
+      return;
     }
 
     // Admin View Polling
@@ -768,11 +793,7 @@ export default function App() {
 
   useEffect(() => {
     const handleLocationChange = () => {
-      if (isAdminUrlPresent()) {
-        setActiveView('admin');
-      } else {
-        setActiveView('public');
-      }
+      setActiveView(resolveInitialView());
     };
     window.addEventListener('popstate', handleLocationChange);
     window.addEventListener('hashchange', handleLocationChange);
@@ -1071,7 +1092,10 @@ export default function App() {
   const handleUpdateMemberName = useCallback(
     async (regId: number, memberId: string, newName: string): Promise<string | null> => {
       const trimmed = newName.trim().replace(/\s+/g, ' ');
-      const check = validateAdminMemberName(trimmed);
+      const targetReg = registrations.find((r) => r.id === regId);
+      const check = validateAdminMemberName(trimmed, {
+        allowTwoWords: Boolean(targetReg?.isServant),
+      });
       if (!check.valid) return check.message;
 
       if (!isCloudConnected) {
@@ -1167,6 +1191,9 @@ export default function App() {
       const targetMember = targetReg?.members.find((m) => m.id === memberId);
       if (!targetReg || !targetMember) {
         return 'الفرد غير موجود في قاعدة البيانات.';
+      }
+      if (targetReg.isServant) {
+        return 'تسجيل الخدام غير مرتبط بباص أو قروب لوني.';
       }
       if (targetMember.cancelled) {
         return 'لا يمكن نقل فرد ملغي — يرجى استرجاعه أولاً.';
@@ -1371,6 +1398,18 @@ export default function App() {
     }
   };
 
+  const scrollToActiveForm = (scrollToForm = false) => {
+    if (scrollToForm) {
+      setTimeout(() => {
+        document
+          .getElementById('registration-form')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   const goToPublic = (scrollToForm = false) => {
     clearAdminUrlParams();
     setActiveView('public');
@@ -1383,6 +1422,14 @@ export default function App() {
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+  };
+
+  const handleHeaderBrandOrCtaClick = (scrollToForm: boolean) => {
+    if (activeView === 'servants') {
+      scrollToActiveForm(scrollToForm);
+      return;
+    }
+    goToPublic(scrollToForm);
   };
 
   const handleOrganizerLogin = (organizer: RecipientKey) => {
@@ -1432,7 +1479,9 @@ export default function App() {
     requestId: string,
     onRetryStatus?: RetryStatusCallback
   ): Promise<SubmitBookingResult> => {
-    if (tripSettings.registrationClosed) {
+    const isServant = Boolean(record.isServant);
+
+    if (!isServant && tripSettings.registrationClosed) {
       return {
         ok: false,
         registrationClosed: true,
@@ -1440,21 +1489,23 @@ export default function App() {
       };
     }
 
-    const currentManual = tripSettingsRef.current.manualUnavailable;
-    for (const m of record.members) {
-      const mBus = getMemberBus(m, record);
-      const mColor = getMemberColor(m, record);
-      if (currentManual[mBus]) {
-        return {
-          ok: false,
-          error: `${LABELS.buses[mBus]} غير متاح حالياً للتسجيل.`,
-        };
-      }
-      if (currentManual[mColor]) {
-        return {
-          ok: false,
-          error: `قروب ${LABELS.colors[mColor]} غير متاح حالياً للتسجيل.`,
-        };
+    if (!isServant) {
+      const currentManual = tripSettingsRef.current.manualUnavailable;
+      for (const m of record.members) {
+        const mBus = getMemberBus(m, record);
+        const mColor = getMemberColor(m, record);
+        if (mBus && currentManual[mBus]) {
+          return {
+            ok: false,
+            error: `${LABELS.buses[mBus]} غير متاح حالياً للتسجيل.`,
+          };
+        }
+        if (mColor && currentManual[mColor]) {
+          return {
+            ok: false,
+            error: `قروب ${LABELS.colors[mColor]} غير متاح حالياً للتسجيل.`,
+          };
+        }
       }
     }
 
@@ -1469,7 +1520,7 @@ export default function App() {
           onRetryStatus
         );
         if (!res.ok && !res.success) {
-          if (res.registrationClosed) {
+          if (!isServant && res.registrationClosed) {
             persistAndApplyTripSettings(
               {
                 ...tripSettings,
@@ -1486,7 +1537,7 @@ export default function App() {
           if (Array.isArray(res.registrations)) {
             applyRegistrationsIfChanged(res.registrations, 'local');
             setLiveAvailability(null);
-          } else {
+          } else if (!isServant) {
             void pollPublicAvailability();
           }
           return {
@@ -1544,16 +1595,20 @@ export default function App() {
     const targetMember = targetReg.members.find((m) => m.id === memberId);
     if (!targetMember || targetMember.cancelled) return null;
 
-    if (!targetMember.paid) {
+    if (!targetMember.paid && !targetReg.isServant) {
       const mBus = getMemberBus(targetMember, targetReg);
       const mColor = getMemberColor(targetMember, targetReg);
-      const busStat = capacities.buses[mBus];
-      if (busStat.confirmed >= busStat.limit) {
-        return `لا يمكن تأكيد الدفع: ${LABELS.buses[mBus]} — البص اتملا (${busStat.limit} فرد مؤكد).`;
+      if (mBus) {
+        const busStat = capacities.buses[mBus];
+        if (busStat.confirmed >= busStat.limit) {
+          return `لا يمكن تأكيد الدفع: ${LABELS.buses[mBus]} — البص اتملا (${busStat.limit} فرد مؤكد).`;
+        }
       }
-      const colorStat = capacities.colors[mColor];
-      if (colorStat.confirmed >= colorStat.limit) {
-        return `لا يمكن تأكيد الدفع: قروب ${LABELS.colors[mColor]} — القروب اكتمل (${colorStat.limit} فرد مؤكد).`;
+      if (mColor) {
+        const colorStat = capacities.colors[mColor];
+        if (colorStat.confirmed >= colorStat.limit) {
+          return `لا يمكن تأكيد الدفع: قروب ${LABELS.colors[mColor]} — القروب اكتمل (${colorStat.limit} فرد مؤكد).`;
+        }
       }
     }
 
@@ -1624,9 +1679,13 @@ export default function App() {
       yellow: 0,
       green: 0,
     };
-    for (const m of toApproveMembers) {
-      neededBus[getMemberBus(m, targetReg)] += 1;
-      neededColor[getMemberColor(m, targetReg)] += 1;
+    if (!targetReg.isServant) {
+      for (const m of toApproveMembers) {
+        const mBus = getMemberBus(m, targetReg);
+        const mColor = getMemberColor(m, targetReg);
+        if (mBus) neededBus[mBus] += 1;
+        if (mColor) neededColor[mColor] += 1;
+      }
     }
 
     for (const bKey of ['bus1', 'bus2'] as const) {
@@ -1881,8 +1940,10 @@ export default function App() {
           ...reg,
           members: reg.members.map((m) => {
             if (m.cancelled || m.paid) return m;
+            if (reg.isServant) return { ...m, paid: true };
             const mBus = getMemberBus(m, reg);
             const mColor = getMemberColor(m, reg);
+            if (!mBus || !mColor) return { ...m, paid: true };
             if (busRem[mBus] > 0 && colorRem[mColor] > 0) {
               busRem[mBus] -= 1;
               colorRem[mColor] -= 1;
@@ -1904,7 +1965,7 @@ export default function App() {
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
           <button
             type="button"
-            onClick={() => goToPublic(false)}
+            onClick={() => handleHeaderBrandOrCtaClick(false)}
             className="font-display text-lg font-extrabold tracking-tight text-[#1E1A16] whitespace-nowrap shrink-0 cursor-pointer"
           >
             اجتماع شباب الثلاثة فتية
@@ -1913,7 +1974,7 @@ export default function App() {
           {!hidePublicRegistrationCtas && (
             <button
               type="button"
-              onClick={() => goToPublic(true)}
+              onClick={() => handleHeaderBrandOrCtaClick(true)}
               className="inline-flex min-h-[40px] items-center justify-center rounded-lg bg-[#9A5B25] px-5 py-2 text-xs font-bold text-white transition-colors hover:bg-[#7C4518] whitespace-nowrap shrink-0 cursor-pointer"
             >
               سجّل الآن
@@ -1934,6 +1995,12 @@ export default function App() {
             registrationClosed={tripSettings.registrationClosed}
             onSubmittingChange={handlePublicSubmittingChange}
             onRegistrationClosedDetected={handleRegistrationClosedDetected}
+            onAddRegistration={handleAddRegistration}
+          />
+        ) : activeView === 'servants' ? (
+          <ServantRegistrationView
+            registrations={registrations}
+            whatsappNumbers={whatsappNumbers}
             onAddRegistration={handleAddRegistration}
           />
         ) : authenticatedOrganizer ? (
@@ -1998,7 +2065,7 @@ export default function App() {
           {!hidePublicRegistrationCtas && (
             <button
               type="button"
-              onClick={() => goToPublic(true)}
+              onClick={() => handleHeaderBrandOrCtaClick(true)}
               className="font-semibold text-[#7C4518] hover:underline cursor-pointer"
             >
               الانتقال لاستمارة التسجيل

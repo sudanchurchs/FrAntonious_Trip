@@ -204,6 +204,7 @@ export function AdminPanelView({
   const [newPin, setNewPin] = useState('');
   const [pinFeedback, setPinFeedback] = useState('');
   const [linkCopied, setLinkCopied] = useState(false);
+  const [servantLinkCopied, setServantLinkCopied] = useState(false);
 
   const canExportPhones = currentOrganizer === 'mekhail';
   const isCloudConnected = isValidGoogleScriptUrl(googleScriptUrl);
@@ -533,6 +534,17 @@ export function AdminPanelView({
     }
   };
 
+  const handleCopyServantsLink = async () => {
+    const servantsUrl = `${window.location.origin}${window.location.pathname}?servants=true`;
+    try {
+      await navigator.clipboard.writeText(servantsUrl);
+      setServantLinkCopied(true);
+      setTimeout(() => setServantLinkCopied(false), 2200);
+    } catch {
+      setServantLinkCopied(false);
+    }
+  };
+
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
     filterRecipient !== 'all' ||
@@ -714,6 +726,19 @@ export function AdminPanelView({
           >
             <Download className="h-4 w-4 text-[#5C5349]" />
             <span>تصدير CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopyServantsLink}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#9A5B25]/40 bg-[#FBF4EB] px-3.5 py-2 text-xs font-bold text-[#7C4518] transition-colors hover:bg-[#F5E6D3] whitespace-nowrap cursor-pointer"
+          >
+            {servantLinkCopied ? (
+              <Check className="h-4 w-4 text-emerald-700" />
+            ) : (
+              <Copy className="h-4 w-4 text-[#9A5B25]" />
+            )}
+            <span>{servantLinkCopied ? 'تم نسخ رابط الخدام' : 'نسخ رابط الخدام'}</span>
           </button>
 
           <button

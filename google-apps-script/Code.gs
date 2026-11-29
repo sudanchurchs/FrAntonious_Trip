@@ -1073,15 +1073,6 @@ function handleUpdateMemberName_(ss, sheet, payload) {
   }
 
   var words = cleanName ? cleanName.split(' ').filter(Boolean) : [];
-  if (words.length < 3) {
-    return jsonOutput_({
-      ok: false,
-      success: false,
-      retryable: false,
-      error: 'الاسم يجب أن يكون ثلاثياً على الأقل (3 كلمات مفصولة بمسافة).',
-    });
-  }
-
   var values = readRawRows_(sheet);
   if (values.length === 0) {
     return jsonOutput_({ ok: false, success: false, retryable: false, error: 'لا توجد سجلات.' });
@@ -1112,6 +1103,21 @@ function handleUpdateMemberName_(ss, sheet, payload) {
       success: false,
       retryable: false,
       error: 'الفرد غير موجود في قاعدة البيانات.',
+    });
+  }
+
+  var isServantRow =
+    String(values[matchIndex][4] || '').trim() === 'خادم' ||
+    String(values[matchIndex][9] || '').trim() === 'خادم';
+  var minWords = isServantRow ? 2 : 3;
+  if (words.length < minWords) {
+    return jsonOutput_({
+      ok: false,
+      success: false,
+      retryable: false,
+      error: isServantRow
+        ? 'يرجى كتابة اسم الخادم ثنائياً على الأقل (كلمتان مفصولتان بمسافة).'
+        : 'الاسم يجب أن يكون ثلاثياً على الأقل (3 كلمات مفصولة بمسافة).',
     });
   }
 
@@ -1187,6 +1193,18 @@ function handleTransferMember_(ss, sheet, payload) {
       success: false,
       retryable: false,
       error: 'الفرد غير موجود في قاعدة البيانات.',
+    });
+  }
+
+  var isServantTransferRow =
+    String(values[matchIndex][4] || '').trim() === 'خادم' ||
+    String(values[matchIndex][9] || '').trim() === 'خادم';
+  if (isServantTransferRow) {
+    return jsonOutput_({
+      ok: false,
+      success: false,
+      retryable: false,
+      error: 'تسجيل الخدام غير مرتبط بباص أو قروب لوني.',
     });
   }
 
@@ -1380,13 +1398,15 @@ function handleCreate_(ss, sheet, payload) {
   }
 
   const isTest = Boolean(payload.isTest || reg.isTest);
+  const isServant = Boolean(payload.isServant || reg.isServant);
   if (isTest && String(payload.secret || '') !== ADMIN_SECRET) {
     return jsonOutput_({ ok: false, success: false, error: 'مفتاح اختبار الضغط غير مصرح به.' });
   }
 
   // حماية فورية: رفض أي تسجيل جديد للزوار إذا كان التسجيل مغلقاً من لوحة المنظمين
+  // ملاحظة: صفحة تسجيل الخدام المسؤولين عن الرحلة منفصلة تماماً ولا تتأثر بإغلاق التسجيل العام
   var liveTripSettings = getTripSettings_();
-  if (!isTest && liveTripSettings.registrationClosed) {
+  if (!isTest && !isServant && liveTripSettings.registrationClosed) {
     return jsonOutput_({
       ok: false,
       success: false,
@@ -1408,6 +1428,11 @@ function handleCreate_(ss, sheet, payload) {
   const memberColorKeys = [];
   for (var mc = 0; mc < reg.members.length; mc++) {
     var mItem = reg.members[mc];
+    if (isServant) {
+      memberBusKeys.push('');
+      memberColorKeys.push('');
+      continue;
+    }
     var mBus = BUS_CODES[mItem.bus] || defaultBusKey;
     var rawMemberColor = String(mItem.colorGroup || '').trim();
     var mColor =
@@ -1432,8 +1457,8 @@ function handleCreate_(ss, sheet, payload) {
     memberColorKeys.push(mColor);
   }
 
-  const busKey = memberBusKeys[0];
-  const colorKey = memberColorKeys[0];
+  const busKey = memberBusKeys[0] || undefined;
+  const colorKey = memberColorKeys[0] || undefined;
   var rawRecipient = String(reg.recipient || payload.recipient || '').trim();
   var explicitRecipient =
     RECIPIENT_CODES[rawRecipient] || RECIPIENT_CODES[rawRecipient.toLowerCase()] || '';
@@ -1487,18 +1512,20 @@ function handleCreate_(ss, sheet, payload) {
   for (var v = 0; v < reg.members.length; v++) {
     var vm = reg.members[v];
     var vName = String(vm.name || '').trim().replace(/\s+/g, ' ');
-    var vPhone = String(vm.phone || '').trim();
-    if (!vName || !vPhone) {
+    var vPhone = isServant ? '' : String(vm.phone || '').trim();
+    if (!vName || (!isServant && !vPhone)) {
       return jsonOutput_({
         ok: false,
         success: false,
         retryable: false,
-        error: 'يوجد فرد بياناته غير مكتملة (الاسم أو رقم الهاتف).',
+        error: isServant
+          ? 'يرجى كتابة اسم الخادم بشكل صحيح.'
+          : 'يوجد فرد بياناته غير مكتملة (الاسم أو رقم الهاتف).',
       });
     }
-    var vBirthDate = normalizeBirthDate_(vm.birthDate);
-    var vAge = calculateAgeFromBirthDate_(vBirthDate);
-    if (!isTest && (!vBirthDate || vAge === null)) {
+    var vBirthDate = isServant ? '' : normalizeBirthDate_(vm.birthDate);
+    var vAge = isServant ? null : calculateAgeFromBirthDate_(vBirthDate);
+    if (!isTest && !isServant && (!vBirthDate || vAge === null)) {
       return jsonOutput_({
         ok: false,
         success: false,
@@ -1507,7 +1534,7 @@ function handleCreate_(ss, sheet, payload) {
       });
     }
     var vNameKey = normalizeArabicName_(vName);
-    var vPhoneKey = normalizePhoneKey_(vPhone);
+    var vPhoneKey = vPhone ? normalizePhoneKey_(vPhone) : '';
 
     if (batchNamesMap[vNameKey]) {
       return jsonOutput_({
@@ -1517,7 +1544,7 @@ function handleCreate_(ss, sheet, payload) {
         error: 'الاسم مكرر داخل نفس الحجز — يجب كتابة اسم مختلف لكل شخص: ' + vName,
       });
     }
-    if (batchPhonesMap[vPhoneKey]) {
+    if (vPhoneKey && batchPhonesMap[vPhoneKey]) {
       return jsonOutput_({
         ok: false,
         success: false,
@@ -1536,7 +1563,7 @@ function handleCreate_(ss, sheet, payload) {
         error: 'تم تسجيل هذا الاسم من قبل — الاسم ده موجود بالفعل: ' + vName,
       });
     }
-    if (activePhonesMap[vPhoneKey]) {
+    if (vPhoneKey && activePhonesMap[vPhoneKey]) {
       return jsonOutput_({
         ok: false,
         success: false,
@@ -1546,12 +1573,13 @@ function handleCreate_(ss, sheet, payload) {
     }
 
     batchNamesMap[vNameKey] = true;
-    batchPhonesMap[vPhoneKey] = true;
+    if (vPhoneKey) batchPhonesMap[vPhoneKey] = true;
   }
 
   // التحقق الصارم من السعة المؤكدة للحجوزات الحقيقية (بشكل مستقل لكل باص ولكل قروب لوني مختار)
+  // الخدام غير مرتبطين بباص أو قروب لوني ولا يستهلكون من سعة الشباب
   const incomingCount = reg.members.length;
-  if (!isTest) {
+  if (!isTest && !isServant) {
     const caps = computeConfirmedCapacities_(existingRegs);
     const limits = getCapacityLimits_();
     var needBuses = { bus1: 0, bus2: 0 };
@@ -1657,7 +1685,7 @@ function handleCreate_(ss, sheet, payload) {
 
   const seqNo = getNextSeqNo_(existingRegs);
   const timestamp = nowCairoWithMs_();
-  const isGroup = incomingCount > 1 || Boolean(reg.isGroup);
+  const isGroup = isServant ? false : incomingCount > 1 || Boolean(reg.isGroup);
 
   const rowsToInsert = [];
   const cleanMembers = [];
@@ -1665,13 +1693,13 @@ function handleCreate_(ss, sheet, payload) {
   for (var i = 0; i < reg.members.length; i++) {
     var m = reg.members[i];
     var cleanName = String(m.name || '').trim().replace(/\s+/g, ' ');
-    var cleanPhone = String(m.phone || '').trim();
-    var cleanBirthDate = normalizeBirthDate_(m.birthDate);
-    var computedAge = calculateAgeFromBirthDate_(cleanBirthDate);
+    var cleanPhone = isServant ? '' : String(m.phone || '').trim();
+    var cleanBirthDate = isServant ? '' : normalizeBirthDate_(m.birthDate);
+    var computedAge = isServant ? null : calculateAgeFromBirthDate_(cleanBirthDate);
     var memberId = regId + '_' + i;
     var isMain = i === 0;
-    var mBusKey = memberBusKeys[i];
-    var mColorKey = memberColorKeys[i];
+    var mBusKey = memberBusKeys[i] || undefined;
+    var mColorKey = memberColorKeys[i] || undefined;
 
     cleanMembers.push({
       id: memberId,
@@ -1690,12 +1718,12 @@ function handleCreate_(ss, sheet, payload) {
       memberId,
       cleanName,
       cleanPhone,
-      isMain ? 'رئيسي' : 'مرافق',
+      isServant ? 'خادم' : isMain ? 'رئيسي' : 'مرافق',
       'لم يدفع',
       'لا',
-      BUS_LABELS[mBusKey],
-      COLOR_LABELS[mColorKey],
-      isGroup ? 'مجموعة' : 'فردي',
+      mBusKey ? BUS_LABELS[mBusKey] : '—',
+      mColorKey ? COLOR_LABELS[mColorKey] : '—',
+      isServant ? 'خادم' : isGroup ? 'مجموعة' : 'فردي',
       RECIPIENT_LABELS[recipientKey],
       PAYMENT_LABELS[paymentKey],
       0,
@@ -1720,6 +1748,7 @@ function handleCreate_(ss, sheet, payload) {
     requestId: requestId || undefined,
     seqNo: seqNo,
     isTest: isTest,
+    isServant: isServant || undefined,
     isGroup: isGroup,
     members: cleanMembers,
     bus: busKey,
@@ -1768,12 +1797,12 @@ function handleTogglePaid_(ss, sheet, regId, memberId) {
   }
 
   const nextPaid = !targetMember.paid;
-  if (nextPaid) {
+  if (nextPaid && !targetReg.isServant) {
     const caps = computeConfirmedCapacities_(allRegs);
     const limits = getCapacityLimits_();
     var mBus = targetMember.bus || targetReg.bus;
     var mColor = targetMember.colorGroup || targetReg.colorGroup;
-    if (caps.buses[mBus] >= limits.buses[mBus]) {
+    if (mBus && limits.buses[mBus] !== undefined && caps.buses[mBus] >= limits.buses[mBus]) {
       return jsonOutput_({
         ok: false,
         success: false,
@@ -1785,7 +1814,7 @@ function handleTogglePaid_(ss, sheet, regId, memberId) {
           ' فرد مؤكد).',
       });
     }
-    if (caps.colors[mColor] >= limits.colors[mColor]) {
+    if (mColor && limits.colors[mColor] !== undefined && caps.colors[mColor] >= limits.colors[mColor]) {
       return jsonOutput_({
         ok: false,
         success: false,
@@ -1879,12 +1908,14 @@ function handleApproveAll_(ss, sheet, regId) {
   const limits = getCapacityLimits_();
   var needBuses = { bus1: 0, bus2: 0 };
   var needColors = { pink: 0, black: 0, yellow: 0, green: 0 };
-  toApproveMembers.forEach(function (m) {
-    var mBus = m.bus || targetReg.bus;
-    var mColor = m.colorGroup || targetReg.colorGroup;
-    needBuses[mBus] = (needBuses[mBus] || 0) + 1;
-    needColors[mColor] = (needColors[mColor] || 0) + 1;
-  });
+  if (!targetReg.isServant) {
+    toApproveMembers.forEach(function (m) {
+      var mBus = m.bus || targetReg.bus;
+      var mColor = m.colorGroup || targetReg.colorGroup;
+      if (mBus) needBuses[mBus] = (needBuses[mBus] || 0) + 1;
+      if (mColor) needColors[mColor] = (needColors[mColor] || 0) + 1;
+    });
+  }
 
   var bList = ['bus1', 'bus2'];
   for (var bi = 0; bi < bList.length; bi++) {
@@ -2352,13 +2383,19 @@ function parseRegistrationsFromValues_(values) {
     var memberId = String(row[1] || rawId + '_' + i).trim();
     var name = String(row[2] || '').trim();
     var phone = String(row[3] || '').replace(/^'/, '').trim();
-    var isMain = String(row[4] || '').trim() === 'رئيسي';
+    var roleLabel = String(row[4] || '').trim();
+    var typeLabel = String(row[9] || '').trim();
+    var isServant = roleLabel === 'خادم' || typeLabel === 'خادم';
+    var isMain = roleLabel === 'رئيسي' || isServant;
     var paid = String(row[5] || '').trim() === 'مدفوع';
     var cancelled = String(row[6] || '').trim() === 'نعم';
-    var bus = BUS_CODES[String(row[7] || '').trim()] || 'bus1';
+    var rawBus = String(row[7] || '').trim();
+    var parsedBus = BUS_CODES[rawBus] || '';
+    var bus = isServant ? parsedBus || undefined : parsedBus || 'bus1';
     var rawColor = String(row[8] || '').trim();
-    var colorGroup = COLOR_CODES[rawColor] || COLOR_CODES[rawColor.toLowerCase()] || 'pink';
-    var isGroup = String(row[9] || '').trim() === 'مجموعة';
+    var parsedColor = COLOR_CODES[rawColor] || COLOR_CODES[rawColor.toLowerCase()] || '';
+    var colorGroup = isServant ? parsedColor || undefined : parsedColor || 'pink';
+    var isGroup = !isServant && typeLabel === 'مجموعة';
     var recipient = RECIPIENT_CODES[String(row[10] || '').trim()] || 'mekhail';
     var paymentMethod = PAYMENT_CODES[String(row[11] || '').trim()] || 'instapay';
     var timestamp =
@@ -2377,6 +2414,7 @@ function parseRegistrationsFromValues_(values) {
         requestId: requestId || undefined,
         seqNo: seqNoNum > 0 ? seqNoNum : undefined,
         isTest: isTest,
+        isServant: isServant || undefined,
         isGroup: isGroup,
         members: [],
         bus: bus,

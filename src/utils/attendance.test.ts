@@ -4,6 +4,7 @@ import {
   applyOptimisticAttendanceToggle,
   buildLocalAttendanceMembers,
   buildWhatsAppContactUrl,
+  buildWhatsAppVariantUrl,
   canUserAccessBusFilter,
   canUserAccessMember,
   canUserManageAttendanceUsers,
@@ -11,6 +12,7 @@ import {
   canUserViewPhones,
   canViewAttendanceManagement,
   computeAttendanceSummary,
+  detectWhatsAppPlatform,
   filterAttendanceMembers,
   formatPhoneForTel,
   getAllowedPhasesForUser,
@@ -216,6 +218,49 @@ test('phone and WhatsApp URL formatters normalize Egyptian/Arabic phones and blo
   assert.equal(buildWhatsAppContactUrl('+201099998888'), 'https://wa.me/201099998888');
   assert.equal(buildWhatsAppContactUrl(''), null);
   assert.equal(buildWhatsAppContactUrl('javascript:alert(1)'), null);
+
+  assert.equal(
+    detectWhatsAppPlatform('Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/124.0'),
+    'android'
+  );
+  assert.equal(
+    detectWhatsAppPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)'),
+    'ios'
+  );
+  assert.equal(
+    detectWhatsAppPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0'),
+    'desktop'
+  );
+
+  assert.equal(
+    buildWhatsAppVariantUrl('01288651567', 'whatsapp', 'android'),
+    'intent://send?phone=201288651567#Intent;scheme=whatsapp;package=com.whatsapp;S.browser_fallback_url=https%3A%2F%2Fwa.me%2F201288651567;end'
+  );
+  assert.equal(
+    buildWhatsAppVariantUrl('01288651567', 'business', 'android'),
+    'intent://send?phone=201288651567#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=https%3A%2F%2Fwa.me%2F201288651567;end'
+  );
+  assert.equal(
+    buildWhatsAppVariantUrl('01288651567', 'whatsapp', 'ios'),
+    'whatsapp://send?phone=201288651567'
+  );
+  assert.equal(
+    buildWhatsAppVariantUrl('01288651567', 'business', 'ios'),
+    'whatsapp-smb://send?phone=201288651567'
+  );
+  assert.equal(
+    buildWhatsAppVariantUrl('01288651567', 'whatsapp', 'desktop'),
+    'https://wa.me/201288651567'
+  );
+  assert.equal(
+    buildWhatsAppVariantUrl('01288651567', 'business', 'desktop'),
+    'https://api.whatsapp.com/send?phone=201288651567'
+  );
+  assert.equal(
+    buildWhatsAppVariantUrl('01288651567', 'web', 'android'),
+    'https://wa.me/201288651567'
+  );
+  assert.equal(buildWhatsAppVariantUrl('javascript:alert(1)', 'business', 'android'), null);
 });
 
 test('granular phone & phase permissions enforce independent access even for scope=all helpers', () => {

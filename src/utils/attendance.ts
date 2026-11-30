@@ -178,6 +178,24 @@ export function formatPhoneForTel(rawPhone: string): string | null {
   return `tel:+${digits}`;
 }
 
+export type WhatsAppAppVariant = 'whatsapp' | 'business' | 'web';
+export type WhatsAppPlatform = 'android' | 'ios' | 'desktop';
+
+/**
+ * Detects whether the current browser is Android, iOS, or Desktop for WhatsApp app deep-linking.
+ */
+export function detectWhatsAppPlatform(userAgent?: string): WhatsAppPlatform {
+  const ua =
+    typeof userAgent === 'string'
+      ? userAgent
+      : typeof navigator !== 'undefined'
+        ? navigator.userAgent || ''
+        : '';
+  if (/android/i.test(ua)) return 'android';
+  if (/iphone|ipad|ipod/i.test(ua)) return 'ios';
+  return 'desktop';
+}
+
 /**
  * Produces a safe `https://wa.me/<digits>` URL containing strictly ASCII digits, or null if invalid.
  */
@@ -185,6 +203,40 @@ export function buildWhatsAppContactUrl(rawPhone: string): string | null {
   const digits = normalizeInternationalPhoneDigits(rawPhone);
   if (!digits || !/^\d{8,15}$/.test(digits)) return null;
   return `https://wa.me/${digits}`;
+}
+
+/**
+ * Produces a safe WhatsApp or WhatsApp Business link tailored to Android, iOS, or Desktop.
+ * Uses strictly validated ASCII digits to prevent any unsafe URI injection.
+ */
+export function buildWhatsAppVariantUrl(
+  rawPhone: string,
+  variant: WhatsAppAppVariant,
+  platform?: WhatsAppPlatform
+): string | null {
+  const digits = normalizeInternationalPhoneDigits(rawPhone);
+  if (!digits || !/^\d{8,15}$/.test(digits)) return null;
+
+  const webFallback = `https://wa.me/${digits}`;
+  if (variant === 'web') return webFallback;
+
+  const resolvedPlatform = platform ?? detectWhatsAppPlatform();
+  if (resolvedPlatform === 'android') {
+    const pkg = variant === 'business' ? 'com.whatsapp.w4b' : 'com.whatsapp';
+    return `intent://send?phone=${digits}#Intent;scheme=whatsapp;package=${pkg};S.browser_fallback_url=${encodeURIComponent(
+      webFallback
+    )};end`;
+  }
+
+  if (resolvedPlatform === 'ios') {
+    const scheme = variant === 'business' ? 'whatsapp-smb' : 'whatsapp';
+    return `${scheme}://send?phone=${digits}`;
+  }
+
+  // Desktop browsers: open official WhatsApp Web / API universal links
+  return variant === 'business'
+    ? `https://api.whatsapp.com/send?phone=${digits}`
+    : webFallback;
 }
 
 export function getAttendanceRoleBadgeLabel(user: Pick<AttendanceUser, 'role' | 'scope'>): string {

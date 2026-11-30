@@ -10,7 +10,6 @@ import {
   Copy,
   Home,
   LogOut,
-  MessageCircle,
   Phone,
   RefreshCw,
   Search,
@@ -73,6 +72,7 @@ import {
 } from '../utils/attendance';
 import { AttendanceLoginGate } from './AttendanceLoginGate';
 import { AttendanceUsersManager } from './AttendanceUsersManager';
+import { WhatsAppChooserModal, WhatsAppOfficialIcon } from './WhatsAppChooserModal';
 
 interface AttendanceViewProps {
   googleScriptUrl: string;
@@ -107,6 +107,7 @@ export function AttendanceView({
   const [noticeError, setNoticeError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
   const [linkCopied, setLinkCopied] = useState(false);
+  const [whatsAppTarget, setWhatsAppTarget] = useState<{ name: string; phone: string } | null>(null);
 
   const isCloudConnected = isValidGoogleScriptUrl(googleScriptUrl);
   const inFlightToggleCountRef = useRef(0);
@@ -749,16 +750,15 @@ export function AttendanceView({
               )}
 
               {waHref && (
-                <a
-                  href={waHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <button
+                  type="button"
+                  onClick={() => setWhatsAppTarget({ name: member.name, phone: member.phone })}
                   aria-label={`تواصل واتساب مع ${member.name}`}
-                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white transition-colors hover:bg-emerald-700"
+                  className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-[#1FA855] bg-[#25D366] px-2.5 py-1 text-[11px] font-bold text-white shadow-2xs transition-colors hover:bg-[#1EBE5D] cursor-pointer"
                 >
-                  <MessageCircle className="h-3.5 w-3.5" />
+                  <WhatsAppOfficialIcon className="h-4 w-4 shrink-0" />
                   <span>واتساب</span>
-                </a>
+                </button>
               )}
             </div>
           )}
@@ -1312,6 +1312,11 @@ export function AttendanceView({
             )}
         </div>
       )}
+
+      <WhatsAppChooserModal
+        target={whatsAppTarget}
+        onClose={() => setWhatsAppTarget(null)}
+      />
     </div>
   );
 }

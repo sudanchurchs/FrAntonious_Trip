@@ -311,6 +311,11 @@ export const PAYMENT_OPTIONS: PaymentOptionItem[] = [
   },
 ];
 
+// Servants registration page exclusively accepts payment through Fayez Victor
+export const SERVANT_PAYMENT_OPTIONS: PaymentOptionItem[] = PAYMENT_OPTIONS.filter(
+  (option) => option.recipient === 'fayez'
+);
+
 export const PAYMENT_METHOD_LIST: { key: PaymentMethodKey; label: string; enLabel: string }[] = [
   { key: 'instapay', label: 'إنستا باي', enLabel: 'InstaPay' },
   { key: 'orange', label: 'أورانج كاش', enLabel: 'Orange Cash' },

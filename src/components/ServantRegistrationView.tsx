@@ -13,7 +13,7 @@ import {
 import {
   DEFAULT_WHATSAPP_NUMBERS,
   LABELS,
-  PAYMENT_OPTIONS,
+  SERVANT_PAYMENT_OPTIONS,
   TICKET_PRICE,
   type MemberRecord,
   type PaymentOptionId,
@@ -64,7 +64,7 @@ export function ServantRegistrationView({
   const manualRedirectRef = useRef(false);
 
   const selectedPaymentOption = useMemo(
-    () => PAYMENT_OPTIONS.find((opt) => opt.id === selectedPaymentOptionId) ?? null,
+    () => SERVANT_PAYMENT_OPTIONS.find((opt) => opt.id === selectedPaymentOptionId) ?? null,
     [selectedPaymentOptionId]
   );
   const paymentMethod = selectedPaymentOption?.method ?? '';
@@ -473,7 +473,7 @@ export function ServantRegistrationView({
                   2. اختيار طريقة الدفع <span className="text-red-600">*</span>
                 </h3>
                 <span className="text-xs text-[#6B6155]">
-                  تُضاف الفاتورة مباشرة عند المسؤول الذي تختاره (ميخائيل إدور أو فايز فيكتور)
+                  تُضاف الفاتورة مباشرة في حساب فايز فيكتور
                 </span>
               </div>
 
@@ -482,7 +482,7 @@ export function ServantRegistrationView({
                 role="radiogroup"
                 aria-label="طريقة الدفع للخدام"
               >
-                {PAYMENT_OPTIONS.map((option) => {
+                {SERVANT_PAYMENT_OPTIONS.map((option) => {
                   const isSelected = selectedPaymentOptionId === option.id;
                   const rawPhone =
                     whatsappNumbers[option.recipient]?.[option.method] ||

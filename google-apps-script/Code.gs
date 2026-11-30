@@ -33,10 +33,23 @@ const PROP_COLOR_LIMIT_PINK = 'TRIP_LIMIT_COLOR_PINK';
 const PROP_COLOR_LIMIT_BLACK = 'TRIP_LIMIT_COLOR_BLACK';
 const PROP_COLOR_LIMIT_YELLOW = 'TRIP_LIMIT_COLOR_YELLOW';
 const PROP_COLOR_LIMIT_GREEN = 'TRIP_LIMIT_COLOR_GREEN';
+const PROP_ATTENDANCE_USERS = 'ATTENDANCE_USERS_LIST';
+const PROP_ATTENDANCE_SESSIONS = 'ATTENDANCE_SESSIONS_MAP';
+const PROP_ATTENDANCE_SUPER_USER = 'ATTENDANCE_SUPER_ADMIN_USER';
+const PROP_ATTENDANCE_SUPER_PASS = 'ATTENDANCE_SUPER_ADMIN_PASS';
+
+// إعدادات حساب المسؤول الرئيسي الافتراضي لنظام الحضور (يمكن تغيير كلمة المرور من داخل النظام أو من Script Properties)
+const DEFAULT_ATTENDANCE_SUPER_USER = 'mekhail';
+const DEFAULT_ATTENDANCE_SUPER_PASS = 'Mekhail@2026';
+const ATTENDANCE_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 ساعة
 
 const TICKET_PRICE = 250;
 const BUS_CAPACITY = 50;
 const COLOR_GROUP_CAPACITY = 25;
+
+// فهارس أعمدة الحضور (0-based) — تلي عمودي تاريخ الميلاد (R) والعمر (S) بدون المساس بأي بيانات سابقة
+const ATT_COL_GOING = 19;  // Col 20 (T): حضور الذهاب
+const ATT_COL_RETURN = 20; // Col 21 (U): حضور العودة
 
 const HEADERS = [
   'كود الحجز',       // Col 1  (A)
@@ -58,6 +71,8 @@ const HEADERS = [
   'وسم الاختبار',    // Col 17 (Q)
   'تاريخ الميلاد',   // Col 18 (R)
   'العمر',           // Col 19 (S)
+  'حضور الذهاب',     // Col 20 (T)
+  'حضور العودة',     // Col 21 (U)
 ];
 
 const BUS_LABELS = { bus1: 'الباص الأول', bus2: 'الباص الثاني' };
@@ -209,13 +224,14 @@ function ensureRegistrationsSheet_(ss) {
     sheet.getRange('R:R').setNumberFormat('@');
 
     const widths = [
-      140, 160, 210, 150, 95, 95, 75, 110, 110, 90, 125, 115, 110, 185, 95, 180, 95, 120, 75,
+      140, 160, 210, 150, 95, 95, 75, 110, 110, 90, 125, 115, 110, 185, 95, 180, 95, 120, 75, 110,
+      110,
     ];
     widths.forEach(function (w, i) {
       sheet.setColumnWidth(i + 1, w);
     });
   } else if (sheet.getLastColumn() < HEADERS.length) {
-    // ترقية تلقائية للأوراق القديمة بإضافة الأعمدة الجديدة بدون فقدان أي بيانات
+    // ترقية تلقائية للأوراق القديمة بإضافة الأعمدة الجديدة (بما فيها عمودا الحضور T و U) بدون فقدان أي بيانات
     const missingStart = sheet.getLastColumn() + 1;
     const missingHeaders = HEADERS.slice(missingStart - 1);
     const range = sheet.getRange(1, missingStart, 1, missingHeaders.length);
@@ -227,6 +243,9 @@ function ensureRegistrationsSheet_(ss) {
       .setHorizontalAlignment('center');
     sheet.getRange('P:P').setNumberFormat('@');
     sheet.getRange('R:R').setNumberFormat('@');
+    sheet.setColumnWidth(20, 110);
+    sheet.setColumnWidth(21, 110);
+    SpreadsheetApp.flush();
   }
 
   return sheet;
@@ -812,6 +831,50 @@ function doGet(e) {
  * فيقوم الموقع بإعادة المحاولة تلقائياً بنفس requestId دون فقدان أي حجز أو تكراره.
  */
 function doPost(e) {
+  var payload;
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      return jsonOutput_({ ok: false, success: false, error: 'لم يتم استلام بيانات الطلب.' });
+    }
+    payload = JSON.parse(e.postData.contents);
+  } catch (parseErr) {
+    return jsonOutput_({
+      ok: false,
+      success: false,
+      error: 'تنسيق بيانات الطلب غير صحيح.',
+    });
+  }
+
+  const action = String(payload.action || '');
+
+  // عمليات القراءة السريعة لنظام الحضور تعمل بدون حجز ScriptLock لضمان تحديث لحظي كل 5 ثوانٍ دون تعطيل التسجيلات
+  if (action === 'getAttendanceData') {
+    try {
+      const ssRead = getSpreadsheet_();
+      const sheetRead = ensureRegistrationsSheet_(ssRead);
+      return jsonOutput_(handleGetAttendanceData_(sheetRead, payload));
+    } catch (attReadErr) {
+      return jsonOutput_({
+        ok: false,
+        success: false,
+        retryable: true,
+        error: 'تعذر قراءة بيانات الحضور: ' + String(attReadErr.message || attReadErr),
+      });
+    }
+  }
+
+  if (action === 'getAttendanceUsers') {
+    try {
+      return jsonOutput_(handleGetAttendanceUsers_(payload));
+    } catch (attUsersErr) {
+      return jsonOutput_({
+        ok: false,
+        success: false,
+        error: 'تعذر قراءة قائمة مسؤولي الحضور: ' + String(attUsersErr.message || attUsersErr),
+      });
+    }
+  }
+
   const lock = LockService.getScriptLock();
   const acquired = lock.tryLock(10000);
   if (!acquired) {
@@ -824,14 +887,33 @@ function doPost(e) {
   }
 
   try {
-    if (!e || !e.postData || !e.postData.contents) {
-      return jsonOutput_({ ok: false, success: false, error: 'لم يتم استلام بيانات الطلب.' });
+    // عمليات الدخول وإدارة الحضور والمستخدمين (مؤمّنة بحسابات الدخول وجلسات السيرفر)
+    if (action === 'attendanceLogin') {
+      return jsonOutput_(handleAttendanceLogin_(payload));
     }
 
-    const payload = JSON.parse(e.postData.contents);
-    const action = String(payload.action || '');
+    if (action === 'attendanceLogout') {
+      return jsonOutput_(handleAttendanceLogout_(payload));
+    }
+
+    if (action === 'addAttendanceUser') {
+      return jsonOutput_(handleAddAttendanceUser_(payload));
+    }
+
+    if (action === 'updateAttendanceUser') {
+      return jsonOutput_(handleUpdateAttendanceUser_(payload));
+    }
+
+    if (action === 'deleteAttendanceUser') {
+      return jsonOutput_(handleDeleteAttendanceUser_(payload));
+    }
+
     const ss = getSpreadsheet_();
     const sheet = ensureRegistrationsSheet_(ss);
+
+    if (action === 'toggleAttendance') {
+      return jsonOutput_(handleToggleAttendance_(sheet, payload));
+    }
 
     if (action === 'register' || action === 'create') {
       return handleCreate_(ss, sheet, payload);
@@ -1734,6 +1816,8 @@ function handleCreate_(ss, sheet, payload) {
       isTest ? 'TEST' : '',
       cleanBirthDate,
       computedAge !== null ? computedAge : '',
+      '', // Col 20 (T): حضور الذهاب
+      '', // Col 21 (U): حضور العودة
     ]);
   }
 
@@ -2587,4 +2671,616 @@ function migrateColorsToPinkAndBlack() {
   const updated = parseRegistrationsFromValues_(values);
   rebuildSummarySheet_(ss, updated);
 }
+
+// ============================================================================
+// نظام تسجيل الحضور (الذهاب والعودة) وإدارة صلاحيات المساعدين
+// متوافق بالكامل مع هيكل الشيت (الأعمدة T و U) + كل التحديثات (الخدام، النقل، الرابط الخاص)
+// ============================================================================
+
+function sha256Hex_(input) {
+  var digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(input || ''),
+    Utilities.Charset.UTF_8
+  );
+  var hex = '';
+  for (var i = 0; i < digest.length; i++) {
+    var b = digest[i];
+    if (b < 0) b += 256;
+    var s = b.toString(16);
+    if (s.length === 1) s = '0' + s;
+    hex += s;
+  }
+  return hex;
+}
+
+function constantTimeEquals_(a, b) {
+  var sa = String(a || '');
+  var sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  var diff = 0;
+  for (var i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function hashAttendancePassword_(password, saltOverride) {
+  var salt = saltOverride || Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+  var hash = sha256Hex_(salt + ':' + String(password || ''));
+  return { salt: salt, hash: hash };
+}
+
+function verifyAttendancePassword_(userObj, plainPassword) {
+  var raw = String(plainPassword || '').trim();
+  if (!raw || !userObj) return false;
+  if (userObj.passwordHash && userObj.passwordSalt) {
+    var computed = sha256Hex_(userObj.passwordSalt + ':' + raw);
+    return constantTimeEquals_(computed, userObj.passwordHash);
+  }
+  // توافق مرحلي إذا وُجد مستخدم قديم محفوظ بنص صريح في الخصائص
+  if (userObj.password) {
+    return constantTimeEquals_(String(userObj.password), raw);
+  }
+  return false;
+}
+
+function getAttendanceUsersList_() {
+  var props = PropertiesService.getScriptProperties();
+  var raw = props.getProperty(PROP_ATTENDANCE_USERS);
+  var users = [];
+  var changed = false;
+
+  if (raw) {
+    try {
+      var parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) users = parsed;
+    } catch (e) {
+      users = [];
+    }
+  }
+
+  // ترقية أي كلمات مرور نصية قديمة تلقائياً إلى SHA-256 + Salt
+  for (var i = 0; i < users.length; i++) {
+    if (users[i] && users[i].password && !users[i].passwordHash) {
+      var hashed = hashAttendancePassword_(users[i].password);
+      users[i].passwordSalt = hashed.salt;
+      users[i].passwordHash = hashed.hash;
+      delete users[i].password;
+      changed = true;
+    }
+  }
+
+  // ضمان وجود حساب ميخائيل إدور كسوبر أدمن دائماً
+  var hasSuperAdmin = users.some(function (u) {
+    return u && u.role === 'super_admin';
+  });
+  if (!hasSuperAdmin) {
+    var superUsername = String(
+      props.getProperty(PROP_ATTENDANCE_SUPER_USER) || DEFAULT_ATTENDANCE_SUPER_USER
+    )
+      .trim()
+      .toLowerCase();
+    var superPass = String(
+      props.getProperty(PROP_ATTENDANCE_SUPER_PASS) || DEFAULT_ATTENDANCE_SUPER_PASS
+    ).trim();
+    var superHash = hashAttendancePassword_(superPass);
+
+    users.unshift({
+      id: 'super_mekhail',
+      displayName: 'ميخائيل إدور',
+      username: superUsername,
+      passwordSalt: superHash.salt,
+      passwordHash: superHash.hash,
+      role: 'super_admin',
+      scope: 'all',
+      active: true,
+      createdAt: Utilities.formatDate(new Date(), 'Africa/Cairo', 'yyyy/MM/dd HH:mm'),
+    });
+    changed = true;
+  }
+
+  if (changed) {
+    props.setProperty(PROP_ATTENDANCE_USERS, JSON.stringify(users));
+  }
+
+  return users;
+}
+
+function saveAttendanceUsersList_(users) {
+  PropertiesService.getScriptProperties().setProperty(
+    PROP_ATTENDANCE_USERS,
+    JSON.stringify(users)
+  );
+}
+
+function getAttendanceSessionsMap_() {
+  var raw = PropertiesService.getScriptProperties().getProperty(PROP_ATTENDANCE_SESSIONS);
+  if (!raw) return {};
+  try {
+    var parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveAttendanceSessionsMap_(sessions) {
+  var now = Date.now();
+  var pruned = {};
+  var keys = Object.keys(sessions || {});
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (sessions[k] && Number(sessions[k].expiresAt || 0) > now) {
+      pruned[k] = sessions[k];
+    }
+  }
+  PropertiesService.getScriptProperties().setProperty(
+    PROP_ATTENDANCE_SESSIONS,
+    JSON.stringify(pruned)
+  );
+}
+
+function createAttendanceSession_(userId) {
+  var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  var sessions = getAttendanceSessionsMap_();
+  sessions[token] = {
+    userId: userId,
+    expiresAt: Date.now() + ATTENDANCE_SESSION_TTL_MS,
+  };
+  saveAttendanceSessionsMap_(sessions);
+  return token;
+}
+
+function revokeAttendanceSessionToken_(token) {
+  var clean = String(token || '').trim();
+  if (!clean) return;
+  var sessions = getAttendanceSessionsMap_();
+  if (sessions[clean]) {
+    delete sessions[clean];
+    saveAttendanceSessionsMap_(sessions);
+  }
+}
+
+function revokeUserAttendanceSessions_(userId) {
+  var targetId = String(userId || '').trim();
+  if (!targetId) return;
+  var sessions = getAttendanceSessionsMap_();
+  var changed = false;
+  var keys = Object.keys(sessions);
+  for (var i = 0; i < keys.length; i++) {
+    if (sessions[keys[i]] && sessions[keys[i]].userId === targetId) {
+      delete sessions[keys[i]];
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveAttendanceSessionsMap_(sessions);
+  }
+}
+
+function authenticateAttendanceCredentials_(username, password) {
+  var uName = String(username || '').trim().toLowerCase();
+  var uPass = String(password || '').trim();
+  if (!uName || !uPass) return null;
+
+  var users = getAttendanceUsersList_();
+  for (var i = 0; i < users.length; i++) {
+    var u = users[i];
+    if (
+      String(u.username || '').trim().toLowerCase() === uName &&
+      u.active !== false &&
+      verifyAttendancePassword_(u, uPass)
+    ) {
+      return u;
+    }
+  }
+  return null;
+}
+
+function authenticateAttendanceRequest_(body) {
+  var token = String((body && body.authToken) || '').trim();
+  if (token) {
+    var sessions = getAttendanceSessionsMap_();
+    var entry = sessions[token];
+    if (entry && Number(entry.expiresAt || 0) > Date.now()) {
+      var users = getAttendanceUsersList_();
+      for (var i = 0; i < users.length; i++) {
+        if (users[i].id === entry.userId && users[i].active !== false) {
+          return users[i];
+        }
+      }
+    }
+    return null;
+  }
+
+  // توافق خلفي إذا تم الإرسال باسم المستخدم وكلمة المرور مباشرة
+  if (body && body.authUsername && body.authPassword) {
+    return authenticateAttendanceCredentials_(body.authUsername, body.authPassword);
+  }
+
+  return null;
+}
+
+function sanitizeAttendanceUser_(u) {
+  return {
+    id: u.id,
+    displayName: u.displayName,
+    username: u.username,
+    role: u.role,
+    scope: u.role === 'super_admin' ? 'all' : u.scope,
+    active: u.active !== false,
+    createdAt: u.createdAt || '',
+  };
+}
+
+function handleAttendanceLogin_(body) {
+  var user = authenticateAttendanceCredentials_(body.username, body.password);
+  if (!user) {
+    return { ok: false, success: false, error: 'اسم المستخدم أو كلمة المرور غير صحيحة' };
+  }
+  var authToken = createAttendanceSession_(user.id);
+  return {
+    ok: true,
+    success: true,
+    authToken: authToken,
+    user: sanitizeAttendanceUser_(user),
+  };
+}
+
+function handleAttendanceLogout_(body) {
+  revokeAttendanceSessionToken_(body.authToken);
+  return { ok: true, success: true };
+}
+
+function buildAttendancePayloadForUser_(sheet, user) {
+  var rows = readRawRows_(sheet);
+  var list = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    var regId = String(row[0] || '').trim();
+    if (!regId) continue;
+
+    // استبعاد الملغيين وسجلات اختبار الضغط
+    if (String(row[6] || '').trim() === 'نعم') continue;
+    var testTag = String(row[16] || '').trim().toUpperCase();
+    var reqId = String(row[15] || '').trim();
+    if (testTag === 'TEST' || reqId.indexOf('test_') === 0) continue;
+
+    var roleLabel = String(row[4] || '').trim();
+    var typeLabel = String(row[9] || '').trim();
+    var isServant = roleLabel === 'خادم' || typeLabel === 'خادم';
+
+    var rawBus = String(row[7] || '').trim();
+    var busCode = BUS_CODES[rawBus] || BUS_CODES[rawBus.toLowerCase()] || '';
+    var effectiveBus = isServant ? busCode : busCode || 'bus1';
+
+    var rawColor = String(row[8] || '').trim();
+    var colorCode = COLOR_CODES[rawColor] || COLOR_CODES[rawColor.toLowerCase()] || '';
+
+    // تطبيق صلاحية الباص من جهة السيرفر للأمان الكامل
+    if (user.role !== 'super_admin' && user.scope !== 'all') {
+      if (isServant || !effectiveBus || effectiveBus !== user.scope) {
+        continue;
+      }
+    }
+
+    var memberId = String(row[1] || regId + '_' + i).trim();
+    var name = String(row[2] || '').trim();
+    var phone = String(row[3] || '').replace(/^'/, '').trim();
+    var paid = String(row[5] || '').trim() === 'مدفوع';
+    var going = String(row[ATT_COL_GOING] || '').trim() === 'حاضر';
+    var returning = String(row[ATT_COL_RETURN] || '').trim() === 'حاضر';
+
+    list.push({
+      memberId: memberId,
+      regId: regId,
+      name: name,
+      phone: phone,
+      roleInGroup: roleLabel || (isServant ? 'خادم' : 'رئيسي'),
+      isServant: isServant,
+      bus: effectiveBus,
+      colorGroup: colorCode,
+      paid: paid,
+      going: going,
+      returning: returning,
+    });
+  }
+
+  // ترتيب أبجدي عربي لسهولة البحث والتحضير السريع
+  list.sort(function (a, b) {
+    return a.name.localeCompare(b.name, 'ar');
+  });
+
+  var goingPresent = 0;
+  var returnPresent = 0;
+  var bus1 = { total: 0, goingPresent: 0, returnPresent: 0 };
+  var bus2 = { total: 0, goingPresent: 0, returnPresent: 0 };
+  var servants = { total: 0, goingPresent: 0, returnPresent: 0 };
+
+  for (var j = 0; j < list.length; j++) {
+    var item = list[j];
+    if (item.going) goingPresent++;
+    if (item.returning) returnPresent++;
+
+    if (item.bus === 'bus1') {
+      bus1.total++;
+      if (item.going) bus1.goingPresent++;
+      if (item.returning) bus1.returnPresent++;
+    } else if (item.bus === 'bus2') {
+      bus2.total++;
+      if (item.going) bus2.goingPresent++;
+      if (item.returning) bus2.returnPresent++;
+    } else if (item.isServant) {
+      servants.total++;
+      if (item.going) servants.goingPresent++;
+      if (item.returning) servants.returnPresent++;
+    }
+  }
+
+  var payload = {
+    ok: true,
+    success: true,
+    user: sanitizeAttendanceUser_(user),
+    members: list,
+    summary: {
+      total: list.length,
+      goingPresent: goingPresent,
+      goingAbsent: list.length - goingPresent,
+      returnPresent: returnPresent,
+      returnAbsent: list.length - returnPresent,
+      bus1: bus1,
+      bus2: bus2,
+      servants: servants,
+    },
+  };
+
+  if (user.role === 'super_admin') {
+    payload.attendanceUsers = getAttendanceUsersList_().map(sanitizeAttendanceUser_);
+  }
+
+  return payload;
+}
+
+function handleGetAttendanceData_(sheet, body) {
+  var user = authenticateAttendanceRequest_(body);
+  if (!user) {
+    return {
+      ok: false,
+      success: false,
+      unauthorized: true,
+      error: 'انتهت الجلسة أو بيانات الدخول غير صحيحة',
+    };
+  }
+  return buildAttendancePayloadForUser_(sheet, user);
+}
+
+function handleToggleAttendance_(sheet, body) {
+  var user = authenticateAttendanceRequest_(body);
+  if (!user) {
+    return {
+      ok: false,
+      success: false,
+      unauthorized: true,
+      error: 'غير مصرح لك بتسجيل الحضور',
+    };
+  }
+
+  var targetMemberId = String(body.memberId || '').trim();
+  var phase = String(body.phase || '').trim();
+  var present = Boolean(body.present);
+
+  if (!targetMemberId || (phase !== 'going' && phase !== 'returning')) {
+    return { ok: false, success: false, error: 'بيانات الحضور غير مكتملة' };
+  }
+
+  var rows = readRawRows_(sheet);
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][1] || '').trim() === targetMemberId) {
+      if (String(rows[i][6] || '').trim() === 'نعم') {
+        return { ok: false, success: false, error: 'هذا الشخص ملغي من الرحلة' };
+      }
+
+      var roleLabel = String(rows[i][4] || '').trim();
+      var typeLabel = String(rows[i][9] || '').trim();
+      var isServant = roleLabel === 'خادم' || typeLabel === 'خادم';
+      var rawBus = String(rows[i][7] || '').trim();
+      var busCode = BUS_CODES[rawBus] || BUS_CODES[rawBus.toLowerCase()] || '';
+      var effectiveBus = isServant ? busCode : busCode || 'bus1';
+
+      if (user.role !== 'super_admin' && user.scope !== 'all') {
+        if (isServant || !effectiveBus || effectiveBus !== user.scope) {
+          return { ok: false, success: false, error: 'ليس لديك صلاحية تسجيل حضور لهذا الباص' };
+        }
+      }
+
+      var rowNum = i + 2;
+      var colNumber = phase === 'going' ? ATT_COL_GOING + 1 : ATT_COL_RETURN + 1;
+      sheet.getRange(rowNum, colNumber).setValue(present ? 'حاضر' : 'غائب');
+      SpreadsheetApp.flush();
+
+      return buildAttendancePayloadForUser_(sheet, user);
+    }
+  }
+
+  return { ok: false, success: false, error: 'لم يتم العثور على الفرد المطلوب' };
+}
+
+function handleGetAttendanceUsers_(body) {
+  var user = authenticateAttendanceRequest_(body);
+  if (!user) {
+    return { ok: false, success: false, unauthorized: true, error: 'انتهت الجلسة' };
+  }
+  if (user.role !== 'super_admin') {
+    return { ok: false, success: false, error: 'هذه الصلاحية مخصصة لميخائيل إدور فقط' };
+  }
+  return {
+    ok: true,
+    success: true,
+    attendanceUsers: getAttendanceUsersList_().map(sanitizeAttendanceUser_),
+  };
+}
+
+function handleAddAttendanceUser_(body) {
+  var admin = authenticateAttendanceRequest_(body);
+  if (!admin) {
+    return { ok: false, success: false, unauthorized: true, error: 'انتهت الجلسة' };
+  }
+  if (admin.role !== 'super_admin') {
+    return { ok: false, success: false, error: 'هذه الصلاحية مخصصة لميخائيل إدور فقط' };
+  }
+
+  var displayName = String(body.displayName || '').trim();
+  var newUsername = String(body.newUsername || '').trim().toLowerCase();
+  var newPassword = String(body.newPassword || '').trim();
+  var scope = String(body.scope || 'all').trim();
+
+  if (!displayName || !newUsername || !newPassword) {
+    return { ok: false, success: false, error: 'يجب إدخال الاسم واسم المستخدم وكلمة المرور' };
+  }
+  if (!/^[a-z0-9._-]{3,}$/.test(newUsername)) {
+    return {
+      ok: false,
+      success: false,
+      error: 'اسم المستخدم يجب أن يكون 3 أحرف إنجليزية أو أرقام على الأقل بدون مسافات',
+    };
+  }
+  if (newPassword.length < 4) {
+    return { ok: false, success: false, error: 'كلمة المرور يجب أن تكون 4 أحرف أو أرقام على الأقل' };
+  }
+  if (['all', 'bus1', 'bus2'].indexOf(scope) === -1) {
+    return { ok: false, success: false, error: 'نطاق الصلاحية غير صحيح' };
+  }
+
+  var users = getAttendanceUsersList_();
+  var exists = users.some(function (u) {
+    return String(u.username || '').toLowerCase() === newUsername;
+  });
+  if (exists) {
+    return { ok: false, success: false, error: 'اسم المستخدم مستخدم بالفعل، اختر اسماً آخر' };
+  }
+
+  var hashed = hashAttendancePassword_(newPassword);
+  users.push({
+    id: 'usr_' + Date.now(),
+    displayName: displayName,
+    username: newUsername,
+    passwordSalt: hashed.salt,
+    passwordHash: hashed.hash,
+    role: 'helper',
+    scope: scope,
+    active: true,
+    createdAt: Utilities.formatDate(new Date(), 'Africa/Cairo', 'yyyy/MM/dd HH:mm'),
+  });
+
+  saveAttendanceUsersList_(users);
+  return {
+    ok: true,
+    success: true,
+    attendanceUsers: users.map(sanitizeAttendanceUser_),
+  };
+}
+
+function handleUpdateAttendanceUser_(body) {
+  var admin = authenticateAttendanceRequest_(body);
+  if (!admin) {
+    return { ok: false, success: false, unauthorized: true, error: 'انتهت الجلسة' };
+  }
+  if (admin.role !== 'super_admin') {
+    return { ok: false, success: false, error: 'هذه الصلاحية مخصصة لميخائيل إدور فقط' };
+  }
+
+  var targetId = String(body.userId || '').trim();
+  var users = getAttendanceUsersList_();
+  var found = false;
+  var shouldRevokeSessions = false;
+
+  for (var i = 0; i < users.length; i++) {
+    if (users[i].id === targetId) {
+      if (body.displayName && String(body.displayName).trim()) {
+        users[i].displayName = String(body.displayName).trim();
+      }
+      if (body.newPassword && String(body.newPassword).trim()) {
+        var cleanPass = String(body.newPassword).trim();
+        if (cleanPass.length < 4) {
+          return {
+            ok: false,
+            success: false,
+            error: 'كلمة المرور الجديدة يجب أن تكون 4 أحرف أو أرقام على الأقل',
+          };
+        }
+        var hashed = hashAttendancePassword_(cleanPass);
+        users[i].passwordSalt = hashed.salt;
+        users[i].passwordHash = hashed.hash;
+        delete users[i].password;
+        if (users[i].id !== admin.id) {
+          shouldRevokeSessions = true;
+        }
+      }
+      if (users[i].role !== 'super_admin' && ['all', 'bus1', 'bus2'].indexOf(body.scope) !== -1) {
+        users[i].scope = body.scope;
+      }
+      if (users[i].role !== 'super_admin' && typeof body.active === 'boolean') {
+        users[i].active = body.active;
+        if (!body.active) {
+          shouldRevokeSessions = true;
+        }
+      }
+      found = true;
+      break;
+    }
+  }
+
+  if (!found) return { ok: false, success: false, error: 'المستخدم غير موجود' };
+
+  saveAttendanceUsersList_(users);
+  if (shouldRevokeSessions) {
+    revokeUserAttendanceSessions_(targetId);
+  }
+
+  return {
+    ok: true,
+    success: true,
+    attendanceUsers: users.map(sanitizeAttendanceUser_),
+  };
+}
+
+function handleDeleteAttendanceUser_(body) {
+  var admin = authenticateAttendanceRequest_(body);
+  if (!admin) {
+    return { ok: false, success: false, unauthorized: true, error: 'انتهت الجلسة' };
+  }
+  if (admin.role !== 'super_admin') {
+    return { ok: false, success: false, error: 'هذه الصلاحية مخصصة لميخائيل إدور فقط' };
+  }
+
+  var targetId = String(body.userId || '').trim();
+  var users = getAttendanceUsersList_();
+  var target = null;
+  for (var i = 0; i < users.length; i++) {
+    if (users[i].id === targetId) {
+      target = users[i];
+      break;
+    }
+  }
+
+  if (!target) return { ok: false, success: false, error: 'المستخدم غير موجود' };
+  if (target.role === 'super_admin') {
+    return { ok: false, success: false, error: 'لا يمكن حذف حساب المسؤول الرئيسي (ميخائيل إدور)' };
+  }
+
+  var filtered = users.filter(function (u) {
+    return u.id !== targetId;
+  });
+  saveAttendanceUsersList_(filtered);
+  revokeUserAttendanceSessions_(targetId);
+
+  return {
+    ok: true,
+    success: true,
+    attendanceUsers: filtered.map(sanitizeAttendanceUser_),
+  };
+}
+
 

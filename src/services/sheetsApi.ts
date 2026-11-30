@@ -1,6 +1,11 @@
 import {
   BUS_CAPACITY,
   COLOR_GROUP_CAPACITY,
+  type AttendanceMember,
+  type AttendancePhase,
+  type AttendanceScope,
+  type AttendanceSummary,
+  type AttendanceUser,
   type AvailabilityVisibility,
   type BusKey,
   type CapacityLimits,
@@ -15,6 +20,11 @@ import {
   normalizeRegistrationRecord,
   type CapacityCounts,
 } from '../utils/validation';
+import {
+  computeAttendanceSummary,
+  normalizeAttendanceMember,
+  normalizeAttendanceUser,
+} from '../utils/attendance';
 
 export function normalizeTripSettings(raw?: unknown): TripSettings | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -903,6 +913,186 @@ export async function transferMemberInSheets(
 
   return result;
 }
+
+export interface AttendanceApiResponse {
+  ok: boolean;
+  success: boolean;
+  unauthorized?: boolean;
+  error?: string;
+  authToken?: string;
+  user?: AttendanceUser;
+  members?: AttendanceMember[];
+  summary?: AttendanceSummary;
+  attendanceUsers?: AttendanceUser[];
+}
+
+function normalizeAttendanceResponse(raw: Record<string, unknown>): AttendanceApiResponse {
+  const ok = Boolean(raw.ok || raw.success);
+  const user = normalizeAttendanceUser(raw.user) ?? undefined;
+  const members = Array.isArray(raw.members)
+    ? raw.members
+        .map(normalizeAttendanceMember)
+        .filter((item): item is AttendanceMember => Boolean(item))
+    : undefined;
+  const attendanceUsers = Array.isArray(raw.attendanceUsers)
+    ? raw.attendanceUsers
+        .map(normalizeAttendanceUser)
+        .filter((item): item is AttendanceUser => Boolean(item))
+    : undefined;
+  const summary = members ? computeAttendanceSummary(members) : undefined;
+
+  return {
+    ok,
+    success: ok,
+    unauthorized: Boolean(raw.unauthorized),
+    error: typeof raw.error === 'string' ? raw.error : undefined,
+    authToken: typeof raw.authToken === 'string' ? raw.authToken : undefined,
+    user,
+    members,
+    summary,
+    attendanceUsers,
+  };
+}
+
+async function postAttendanceAction(
+  scriptUrl: string,
+  payload: Record<string, unknown>,
+  maxRetries = 3
+): Promise<AttendanceApiResponse> {
+  const res = await postWithRetry(scriptUrl, payload, undefined, maxRetries);
+  return normalizeAttendanceResponse(res as unknown as Record<string, unknown>);
+}
+
+export async function attendanceLoginInSheets(
+  scriptUrl: string,
+  username: string,
+  password: string
+): Promise<AttendanceApiResponse> {
+  return postAttendanceAction(
+    scriptUrl,
+    {
+      action: 'attendanceLogin',
+      username: username.trim().toLowerCase(),
+      password: password.trim(),
+    },
+    2
+  );
+}
+
+export async function attendanceLogoutInSheets(
+  scriptUrl: string,
+  authToken: string
+): Promise<AttendanceApiResponse> {
+  return postAttendanceAction(
+    scriptUrl,
+    {
+      action: 'attendanceLogout',
+      authToken,
+    },
+    1
+  );
+}
+
+export async function fetchAttendanceDataFromSheets(
+  scriptUrl: string,
+  authToken: string
+): Promise<AttendanceApiResponse> {
+  return postAttendanceAction(
+    scriptUrl,
+    {
+      action: 'getAttendanceData',
+      authToken,
+    },
+    2
+  );
+}
+
+export async function toggleAttendanceInSheets(
+  scriptUrl: string,
+  authToken: string,
+  memberId: string,
+  phase: AttendancePhase,
+  present: boolean
+): Promise<AttendanceApiResponse> {
+  return postAttendanceAction(
+    scriptUrl,
+    {
+      action: 'toggleAttendance',
+      authToken,
+      memberId,
+      phase,
+      present,
+    },
+    4
+  );
+}
+
+export async function addAttendanceUserInSheets(
+  scriptUrl: string,
+  authToken: string,
+  input: {
+    displayName: string;
+    newUsername: string;
+    newPassword: string;
+    scope: AttendanceScope;
+  }
+): Promise<AttendanceApiResponse> {
+  return postAttendanceAction(
+    scriptUrl,
+    {
+      action: 'addAttendanceUser',
+      authToken,
+      displayName: input.displayName.trim(),
+      newUsername: input.newUsername.trim().toLowerCase(),
+      newPassword: input.newPassword.trim(),
+      scope: input.scope,
+    },
+    3
+  );
+}
+
+export async function updateAttendanceUserInSheets(
+  scriptUrl: string,
+  authToken: string,
+  input: {
+    userId: string;
+    displayName?: string;
+    newPassword?: string;
+    scope?: AttendanceScope;
+    active?: boolean;
+  }
+): Promise<AttendanceApiResponse> {
+  return postAttendanceAction(
+    scriptUrl,
+    {
+      action: 'updateAttendanceUser',
+      authToken,
+      userId: input.userId,
+      displayName: input.displayName?.trim() || undefined,
+      newPassword: input.newPassword?.trim() || undefined,
+      scope: input.scope,
+      active: input.active,
+    },
+    3
+  );
+}
+
+export async function deleteAttendanceUserInSheets(
+  scriptUrl: string,
+  authToken: string,
+  userId: string
+): Promise<AttendanceApiResponse> {
+  return postAttendanceAction(
+    scriptUrl,
+    {
+      action: 'deleteAttendanceUser',
+      authToken,
+      userId,
+    },
+    3
+  );
+}
+
 
 
 

@@ -154,7 +154,59 @@ export const ANALYTICS_STORAGE_KEY = 'trip_visitor_analytics_v1';
 export const WHATSAPP_STORAGE_KEY = 'trip_whatsapp_numbers_v2';
 export const ADMIN_PIN_HASH_KEY = 'trip_admin_pin_hash_v2';
 export const ADMIN_SESSION_KEY = 'trip_admin_session_v1';
+export const ATTENDANCE_MARKS_STORAGE_KEY = 'trip_attendance_marks_v1';
+export const ATTENDANCE_USERS_STORAGE_KEY = 'trip_attendance_users_v1';
 export const ADMIN_STRESS_SECRET = 'THREEYOUTH_ANTHONY_2026_ADMIN';
+
+export type AttendancePhase = 'going' | 'returning';
+export type AttendanceRole = 'super_admin' | 'helper';
+export type AttendanceScope = 'all' | 'bus1' | 'bus2';
+
+export interface AttendanceUser {
+  id: string;
+  displayName: string;
+  username: string;
+  role: AttendanceRole;
+  scope: AttendanceScope;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface AttendanceMember {
+  memberId: string;
+  regId: string;
+  name: string;
+  phone: string;
+  roleInGroup: string;
+  isServant: boolean;
+  bus: BusKey | '';
+  colorGroup: ColorGroupKey | '';
+  paid: boolean;
+  going: boolean;
+  returning: boolean;
+}
+
+export interface AttendanceBusSummary {
+  total: number;
+  goingPresent: number;
+  returnPresent: number;
+}
+
+export interface AttendanceSummary {
+  total: number;
+  goingPresent: number;
+  goingAbsent: number;
+  returnPresent: number;
+  returnAbsent: number;
+  bus1: AttendanceBusSummary;
+  bus2: AttendanceBusSummary;
+  servants: AttendanceBusSummary;
+}
+
+export interface AttendanceSession {
+  user: AttendanceUser;
+  authToken: string;
+}
 
 // Official WhatsApp numbers for the two organizers
 export const MEKHAIL_PHONE_DIGITS = '1288651567';

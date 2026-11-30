@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  ClipboardCheck,
   Copy,
   Database,
   Download,
@@ -59,7 +60,8 @@ import {
   type CapacityCounts,
 } from '../utils/validation';
 import { isValidGoogleScriptUrl } from '../config/sheets';
-import { buildSpecialAttendeeUrl } from '../utils/viewRouting';
+import { buildAttendanceUrl, buildSpecialAttendeeUrl } from '../utils/viewRouting';
+import { canViewAttendanceManagement } from '../utils/attendance';
 import { saveAdminPin } from './AdminAuthGate';
 import {
   AdminCapacityBoard,
@@ -122,6 +124,7 @@ interface AdminPanelViewProps {
   onDeleteRegistration: (regId: number) => Promise<string | null>;
   onGoToRegister: () => void;
   onOpenSpecialRegistration: () => void;
+  onOpenAttendance: () => void;
   onLogout: () => void;
 }
 
@@ -168,6 +171,7 @@ export function AdminPanelView({
   onDeleteRegistration,
   onGoToRegister,
   onOpenSpecialRegistration,
+  onOpenAttendance,
   onLogout,
 }: AdminPanelViewProps) {
   const [filterRecipient, setFilterRecipient] = useState<'all' | RecipientKey>('all');
@@ -210,8 +214,10 @@ export function AdminPanelView({
   const [linkCopied, setLinkCopied] = useState(false);
   const [servantLinkCopied, setServantLinkCopied] = useState(false);
   const [specialLinkCopied, setSpecialLinkCopied] = useState(false);
+  const [attendanceLinkCopied, setAttendanceLinkCopied] = useState(false);
 
   const canExportPhones = currentOrganizer === 'mekhail';
+  const canManageAttendance = canViewAttendanceManagement(currentOrganizer);
   const isCloudConnected = isValidGoogleScriptUrl(googleScriptUrl);
 
   useEffect(() => {
@@ -561,6 +567,17 @@ export function AdminPanelView({
     }
   };
 
+  const handleCopyAttendanceLink = async () => {
+    const attendanceUrl = buildAttendanceUrl(window.location.origin, window.location.pathname);
+    try {
+      await navigator.clipboard.writeText(attendanceUrl);
+      setAttendanceLinkCopied(true);
+      setTimeout(() => setAttendanceLinkCopied(false), 2200);
+    } catch {
+      setAttendanceLinkCopied(false);
+    }
+  };
+
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
     filterRecipient !== 'all' ||
@@ -743,6 +760,32 @@ export function AdminPanelView({
             <Download className="h-4 w-4 text-[#5C5349]" />
             <span>تصدير CSV</span>
           </button>
+
+          {canManageAttendance && (
+            <>
+              <button
+                type="button"
+                onClick={onOpenAttendance}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#1E1A16] px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-[#3A3229] whitespace-nowrap cursor-pointer"
+              >
+                <ClipboardCheck className="h-4 w-4 text-[#F3D5A5]" />
+                <span>نظام حضور الباصات</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyAttendanceLink()}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#1E1A16]/25 bg-[#F5F1E9] px-3.5 py-2 text-xs font-bold text-[#1E1A16] transition-colors hover:bg-[#EAE3D7] whitespace-nowrap cursor-pointer"
+              >
+                {attendanceLinkCopied ? (
+                  <Check className="h-4 w-4 text-emerald-700" />
+                ) : (
+                  <Copy className="h-4 w-4 text-[#7C4518]" />
+                )}
+                <span>{attendanceLinkCopied ? 'تم نسخ رابط الحضور' : 'نسخ رابط الحضور'}</span>
+              </button>
+            </>
+          )}
 
           {tripSettings.registrationClosed && (
             <>

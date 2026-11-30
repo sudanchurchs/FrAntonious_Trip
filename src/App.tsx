@@ -66,8 +66,10 @@ import { RegistrationView, type SubmitBookingResult } from './components/Registr
 import { ServantRegistrationView } from './components/ServantRegistrationView';
 import { AdminAuthGate } from './components/AdminAuthGate';
 import { AdminPanelView } from './components/AdminPanelView';
+import { AttendanceView } from './components/AttendanceView';
 import {
   isAdminUrl,
+  isAttendanceUrl,
   isServantsUrl,
   isSpecialAttendeeUrl,
   resolveActiveView,
@@ -102,6 +104,10 @@ function loadInitialWhatsAppConfig(): WhatsAppConfig {
 
 function isAdminUrlPresent(): boolean {
   return isAdminUrl(window.location.search, window.location.hash);
+}
+
+function isAttendanceUrlPresent(): boolean {
+  return isAttendanceUrl(window.location.search, window.location.hash);
 }
 
 function isServantsUrlPresent(): boolean {
@@ -547,7 +553,12 @@ export default function App() {
     if (visitTrackedRef.current) return;
     visitTrackedRef.current = true;
 
-    if (isAdminUrlPresent() || isServantsUrlPresent() || isSpecialAttendeeUrlPresent()) {
+    if (
+      isAdminUrlPresent() ||
+      isAttendanceUrlPresent() ||
+      isServantsUrlPresent() ||
+      isSpecialAttendeeUrlPresent()
+    ) {
       return;
     }
 
@@ -645,6 +656,11 @@ export default function App() {
       // Servants page: fetch registrations once on open for duplicate-name check only;
       // never depends on public registrationClosed or bus/color availability polling.
       void syncFromSheets(undefined, true, 'list');
+      return;
+    }
+
+    if (activeView === 'attendance') {
+      // Attendance view manages its own authenticated 5-second polling via getAttendanceData.
       return;
     }
 
@@ -1390,7 +1406,7 @@ export default function App() {
 
   const clearAdminUrlParams = () => {
     try {
-      if (isAdminUrlPresent()) {
+      if (isAdminUrlPresent() || isAttendanceUrlPresent()) {
         window.history.replaceState({}, '', window.location.pathname);
       }
     } catch {
@@ -1431,6 +1447,16 @@ export default function App() {
       // ignore
     }
     setActiveView('special');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openAttendanceView = () => {
+    try {
+      window.history.pushState({}, '', `${window.location.pathname}?attendance=true`);
+    } catch {
+      // ignore
+    }
+    setActiveView('attendance');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1967,7 +1993,8 @@ export default function App() {
     });
   }, [commitLocalRegistrations, capacityLimits]);
 
-  const hidePublicRegistrationCtas = activeView === 'public' && tripSettings.registrationClosed;
+  const hidePublicRegistrationCtas =
+    activeView === 'attendance' || (activeView === 'public' && tripSettings.registrationClosed);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F9F7F3] text-[#1E1A16]">
@@ -2017,6 +2044,12 @@ export default function App() {
             whatsappNumbers={whatsappNumbers}
             onAddRegistration={handleAddRegistration}
           />
+        ) : activeView === 'attendance' ? (
+          <AttendanceView
+            googleScriptUrl={googleScriptUrl}
+            registrations={registrations}
+            onExitToPublic={() => goToPublic(false)}
+          />
         ) : authenticatedOrganizer ? (
           <AdminPanelView
             currentOrganizer={authenticatedOrganizer}
@@ -2061,6 +2094,7 @@ export default function App() {
             onDeleteRegistration={handleDeleteRegistration}
             onGoToRegister={() => goToPublic(true)}
             onOpenSpecialRegistration={openSpecialRegistration}
+            onOpenAttendance={openAttendanceView}
             onLogout={handleOrganizerLogout}
           />
         ) : (

@@ -1,8 +1,15 @@
-export type ActiveView = 'public' | 'servants' | 'special' | 'admin';
+export type ActiveView = 'public' | 'servants' | 'special' | 'admin' | 'attendance';
 
 export function isAdminUrl(search: string, hash: string): boolean {
   const params = new URLSearchParams(search);
   return params.get('admin') === 'true' || hash.toLowerCase() === '#admin';
+}
+
+export function isAttendanceUrl(search: string, hash: string): boolean {
+  const params = new URLSearchParams(search);
+  const attParam = (params.get('attendance') || '').toLowerCase();
+  const cleanHash = hash.toLowerCase();
+  return attParam === 'true' || attParam === '1' || cleanHash === '#attendance';
 }
 
 export function isServantsUrl(search: string, hash: string): boolean {
@@ -39,6 +46,7 @@ export function isSpecialAttendeeUrl(search: string, hash: string): boolean {
 
 export function resolveActiveView(search: string, hash: string): ActiveView {
   if (isAdminUrl(search, hash)) return 'admin';
+  if (isAttendanceUrl(search, hash)) return 'attendance';
   if (isServantsUrl(search, hash)) return 'servants';
   if (isSpecialAttendeeUrl(search, hash)) return 'special';
   return 'public';
@@ -46,6 +54,10 @@ export function resolveActiveView(search: string, hash: string): ActiveView {
 
 export function buildSpecialAttendeeUrl(origin: string, pathname: string): string {
   return `${origin}${pathname}?special=true`;
+}
+
+export function buildAttendanceUrl(origin: string, pathname: string): string {
+  return `${origin}${pathname}?attendance=true`;
 }
 
 export function shouldBypassRegistrationClosed(record: {

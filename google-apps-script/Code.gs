@@ -20,6 +20,7 @@ const ADMIN_SECRET = 'THREEYOUTH_ANTHONY_2026_ADMIN';
 const SHEET_REGISTRATIONS = 'التسجيلات';
 const SHEET_SUMMARY = 'ملخص_الحسابات';
 const SHEET_ANALYTICS = 'إحصائيات_الزيارات';
+const SHEET_DELETED_ARCHIVE = 'أرشيف_المحذوفين';
 const PROP_LAST_SEQ = 'LAST_QUEUE_SEQ_NO';
 const PROP_SHOW_AVAILABILITY = 'TRIP_SHOW_AVAILABILITY';
 const PROP_AVAILABILITY_VISIBILITY = 'TRIP_AVAILABILITY_VISIBILITY';
@@ -73,6 +74,25 @@ const HEADERS = [
   'العمر',           // Col 19 (S)
   'حضور الذهاب',     // Col 20 (T)
   'حضور العودة',     // Col 21 (U)
+];
+
+const DELETED_ARCHIVE_HEADERS = [
+  'كود الحجز',       // Col 1  (A)
+  'معرف الفرد',      // Col 2  (B)
+  'الاسم الثلاثي',   // Col 3  (C)
+  'رقم الهاتف',      // Col 4  (D)
+  'تاريخ الميلاد',   // Col 5  (E)
+  'الصفة',           // Col 6  (F)
+  'كان مدفوع',       // Col 7  (G)
+  'كان ملغي',        // Col 8  (H)
+  'الباص',           // Col 9  (I)
+  'القروب اللوني',   // Col 10 (J)
+  'نوع الحجز',       // Col 11 (K)
+  'المسؤول المستلم', // Col 12 (L)
+  'طريقة الدفع',     // Col 13 (M)
+  'تاريخ التسجيل',   // Col 14 (N)
+  'تاريخ المسح',     // Col 15 (O)
+  'سبب المسح',       // Col 16 (P)
 ];
 
 const BUS_LABELS = { bus1: 'الباص الأول', bus2: 'الباص الثاني' };
@@ -249,6 +269,181 @@ function ensureRegistrationsSheet_(ss) {
   }
 
   return sheet;
+}
+
+/**
+ * ورقة أرشيف دائمة (للإضافة فقط — لا يُمسح منها أي صف أبداً)
+ * لحفظ أسماء المخدومين الذين تم إلغاء ومسح حجزهم من الفواتير،
+ * بحيث يظهرون دائماً في ملفات التصدير (Excel / PDF / CSV) دون الظهور في الفواتير.
+ */
+function ensureDeletedArchiveSheet_(ss) {
+  var sheet = ss.getSheetByName(SHEET_DELETED_ARCHIVE);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_DELETED_ARCHIVE);
+  }
+
+  if (sheet.getLastRow() === 0) {
+    sheet.setRightToLeft(true);
+    sheet.appendRow(DELETED_ARCHIVE_HEADERS);
+    var headerRange = sheet.getRange(1, 1, 1, DELETED_ARCHIVE_HEADERS.length);
+    headerRange
+      .setFontWeight('bold')
+      .setBackground('#8B1E1E')
+      .setFontColor('#FFFFFF')
+      .setHorizontalAlignment('center');
+    sheet.setFrozenRows(1);
+
+    sheet.getRange('A:B').setNumberFormat('@');
+    sheet.getRange('D:E').setNumberFormat('@');
+    sheet.getRange('N:O').setNumberFormat('@');
+
+    var widths = [130, 160, 210, 150, 120, 105, 95, 95, 110, 110, 95, 125, 115, 180, 180, 150];
+    widths.forEach(function (w, i) {
+      sheet.setColumnWidth(i + 1, w);
+    });
+  }
+
+  return sheet;
+}
+
+function appendRowsToDeletedArchive_(ss, rawRowsToArchive, deleteReason) {
+  if (!rawRowsToArchive || rawRowsToArchive.length === 0) return;
+
+  var archiveSheet = ensureDeletedArchiveSheet_(ss);
+  var existingIds = {};
+  var lastRow = archiveSheet.getLastRow();
+  if (lastRow > 1) {
+    var idCols = archiveSheet.getRange(2, 2, lastRow - 1, 1).getValues();
+    for (var k = 0; k < idCols.length; k++) {
+      var exId = String(idCols[k][0] || '').trim();
+      if (exId) existingIds[exId] = true;
+    }
+  }
+
+  var deletedAt = nowCairoWithMs_();
+  var reasonLabel =
+    deleteReason === 'invoice_deleted' ? 'مسح فاتورة بالكامل' : 'مسح فرد من فاتورة';
+  var rowsToAppend = [];
+
+  for (var i = 0; i < rawRowsToArchive.length; i++) {
+    var row = rawRowsToArchive[i];
+    if (!row || row.length === 0) continue;
+
+    // لا نؤرشف بيانات اختبار الضغط (TEST) حتى لا تلوّث الأرشيف الدائم
+    var tag = String(row[16] || '').trim().toUpperCase();
+    var reqId = String(row[15] || '').trim();
+    if (tag === 'TEST' || reqId.indexOf('test_') === 0) continue;
+
+    var regIdStr = String(row[0] || '').trim();
+    var memberIdStr = String(row[1] || '').trim();
+    var nameStr = String(row[2] || '').trim();
+    if (!nameStr && !memberIdStr) continue;
+    if (memberIdStr && existingIds[memberIdStr]) continue;
+    if (memberIdStr) existingIds[memberIdStr] = true;
+
+    var phoneStr = String(row[3] || '').replace(/^'/, '').trim();
+    var roleStr = String(row[4] || '').trim();
+    var paidLabel = String(row[5] || '').trim() === 'مدفوع' ? 'نعم' : 'لا';
+    var cancelledLabel = String(row[6] || '').trim() === 'نعم' ? 'نعم' : 'لا';
+    var busStr = String(row[7] || '').trim();
+    var colorStr = String(row[8] || '').trim();
+    var bookingTypeStr = String(row[9] || '').trim();
+    var recipientStr = String(row[10] || '').trim();
+    var paymentStr = String(row[11] || '').trim();
+    var registeredAtStr = String(row[13] || '').trim();
+    var birthDateStr = normalizeBirthDate_(row[17]);
+
+    rowsToAppend.push([
+      "'" + regIdStr,
+      "'" + memberIdStr,
+      nameStr,
+      phoneStr ? "'" + phoneStr : '',
+      birthDateStr ? "'" + birthDateStr : '',
+      roleStr,
+      paidLabel,
+      cancelledLabel,
+      busStr,
+      colorStr,
+      bookingTypeStr,
+      recipientStr,
+      paymentStr,
+      registeredAtStr ? "'" + registeredAtStr : '',
+      "'" + deletedAt,
+      reasonLabel,
+    ]);
+  }
+
+  if (rowsToAppend.length > 0) {
+    var startRow = archiveSheet.getLastRow() + 1;
+    archiveSheet
+      .getRange(startRow, 1, rowsToAppend.length, DELETED_ARCHIVE_HEADERS.length)
+      .setValues(rowsToAppend);
+    SpreadsheetApp.flush();
+  }
+}
+
+function readDeletedArchive_(ss) {
+  var sheet = ss.getSheetByName(SHEET_DELETED_ARCHIVE);
+  if (!sheet) return [];
+  var lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return [];
+
+  var values = sheet
+    .getRange(2, 1, lastRow - 1, DELETED_ARCHIVE_HEADERS.length)
+    .getValues();
+  var result = [];
+
+  for (var i = values.length - 1; i >= 0; i--) {
+    var r = values[i];
+    var regIdRaw = String(r[0] || '').replace(/^'/, '').trim();
+    var memberId = String(r[1] || '').replace(/^'/, '').trim();
+    var name = String(r[2] || '').trim();
+    if (!name && !memberId) continue;
+
+    var phone = String(r[3] || '').replace(/^'/, '').trim();
+    var birthDate = normalizeBirthDate_(r[4]);
+    var roleText = String(r[5] || '').trim();
+    var isServant = roleText === 'خادم' || String(r[10] || '').trim() === 'خادم';
+    var isMain = roleText === 'رئيسي' || roleText === 'مشترك رئيسي' || isServant;
+    var wasPaid = String(r[6] || '').trim() === 'نعم' || String(r[6] || '').trim() === 'مدفوع';
+    var wasCancelled = String(r[7] || '').trim() === 'نعم';
+    var busCode = BUS_CODES[String(r[8] || '').trim()] || undefined;
+    var colorCode = COLOR_CODES[String(r[9] || '').trim()] || undefined;
+    var isGroup = String(r[10] || '').trim() === 'مجموعة';
+    var recipientCode = RECIPIENT_CODES[String(r[11] || '').trim()] || 'mekhail';
+    var paymentCode = PAYMENT_CODES[String(r[12] || '').trim()] || 'instapay';
+    var registeredAt = String(r[13] || '').replace(/^'/, '').trim();
+    var deletedAt = String(r[14] || '').replace(/^'/, '').trim();
+    var reasonText = String(r[15] || '').trim();
+    var deleteReason =
+      reasonText === 'مسح فاتورة بالكامل' || reasonText === 'invoice_deleted'
+        ? 'invoice_deleted'
+        : 'member_deleted';
+
+    var parsedRegId = Number(regIdRaw);
+    result.push({
+      id: memberId || regIdRaw + '_' + i,
+      regId: isFinite(parsedRegId) && parsedRegId > 0 ? parsedRegId : 0,
+      memberId: memberId || regIdRaw + '_' + i,
+      name: name,
+      phone: phone,
+      birthDate: birthDate || undefined,
+      isMain: isMain,
+      isServant: isServant,
+      wasPaid: wasPaid,
+      wasCancelled: wasCancelled,
+      bus: busCode,
+      colorGroup: colorCode,
+      isGroup: isGroup,
+      recipient: recipientCode,
+      paymentMethod: paymentCode,
+      registeredAt: registeredAt || '—',
+      deletedAt: deletedAt || '—',
+      deleteReason: deleteReason,
+    });
+  }
+
+  return result;
 }
 
 function readRawRows_(sheet) {
@@ -812,6 +1007,10 @@ function doGet(e) {
     if (action === 'adminData') {
       responsePayload.analytics = getVisitorAnalytics_(ss);
       responsePayload.stats = buildAdminStatsPayload_(registrations);
+      var adminSecretParam = String((e && e.parameter && e.parameter.secret) || '');
+      if (adminSecretParam === ADMIN_SECRET) {
+        responsePayload.deletedArchive = readDeletedArchive_(ss);
+      }
     }
 
     return jsonOutput_(responsePayload);
@@ -2185,6 +2384,9 @@ function handleDeleteMember_(ss, sheet, payload) {
     });
   }
 
+  // أرشفة دائمة قبل المسح من ورقة الفواتير (لن تُمسح من أرشيف التصدير أبداً)
+  appendRowsToDeletedArchive_(ss, [values[matchIndex]], 'member_deleted');
+
   var targetRegIdStr = String(values[matchIndex][0] || '').trim();
   sheet.deleteRow(matchIndex + 2);
   values.splice(matchIndex, 1);
@@ -2221,6 +2423,7 @@ function handleDeleteMember_(ss, sheet, payload) {
     ok: true,
     success: true,
     registrations: updated,
+    deletedArchive: readDeletedArchive_(ss),
     stats: buildAdminStatsPayload_(updated),
     availability: buildAvailabilityPayload_(updated, limits),
     capacities: limits,
@@ -2253,11 +2456,13 @@ function handleDeleteAll_(ss, sheet, payload) {
   }
 
   const matchedRowNumbers = [];
+  const matchedRowsData = [];
   const remainingValues = [];
 
   for (var i = 0; i < values.length; i++) {
     if (String(values[i][0] || '').trim() === regIdStr) {
       matchedRowNumbers.push(i + 2);
+      matchedRowsData.push(values[i]);
     } else {
       remainingValues.push(values[i]);
     }
@@ -2271,6 +2476,9 @@ function handleDeleteAll_(ss, sheet, payload) {
       error: 'الفاتورة غير موجودة أو تم مسحها مسبقاً.',
     });
   }
+
+  // أرشفة دائمة لجميع أفراد الفاتورة قبل المسح من ورقة الفواتير
+  appendRowsToDeletedArchive_(ss, matchedRowsData, 'invoice_deleted');
 
   var idx = matchedRowNumbers.length - 1;
   while (idx >= 0) {
@@ -2293,6 +2501,7 @@ function handleDeleteAll_(ss, sheet, payload) {
     ok: true,
     success: true,
     registrations: updated,
+    deletedArchive: readDeletedArchive_(ss),
     stats: buildAdminStatsPayload_(updated),
     availability: buildAvailabilityPayload_(updated, limits),
     capacities: limits,

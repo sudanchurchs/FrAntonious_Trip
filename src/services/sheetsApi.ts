@@ -11,6 +11,7 @@ import {
   type CapacityLimits,
   type ColorGroupKey,
   type DailyVisitRecord,
+  type DeletedMemberRecord,
   type ManualUnavailableMap,
   type RegistrationRecord,
   type TripSettings,
@@ -25,6 +26,7 @@ import {
   normalizeAttendanceMember,
   normalizeAttendanceUser,
 } from '../utils/attendance';
+import { normalizeDeletedMemberRecord } from '../utils/deletedArchive';
 
 export function normalizeTripSettings(raw?: unknown): TripSettings | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -289,6 +291,11 @@ function normalizeApiResponse<T extends SheetsApiResponse>(data: T): T {
   if (typeof data.registrationClosed === 'boolean') {
     normalized.registrationClosed = data.registrationClosed;
   }
+  if (Array.isArray(data.deletedArchive)) {
+    normalized.deletedArchive = data.deletedArchive
+      .map((item) => normalizeDeletedMemberRecord(item))
+      .filter((item): item is DeletedMemberRecord => Boolean(item));
+  }
   return normalized;
 }
 
@@ -318,6 +325,7 @@ export interface SheetsApiResponse {
   stats?: Record<string, unknown>;
   analytics?: VisitorAnalyticsData;
   registrations?: RegistrationRecord[];
+  deletedArchive?: DeletedMemberRecord[];
   created?: RegistrationRecord;
   data?: {
     seqNo?: number;

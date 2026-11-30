@@ -7,6 +7,7 @@ import {
   LABELS,
   type BusKey,
   type ColorGroupKey,
+  type DeletedMemberRecord,
   type RegistrationRecord,
 } from '../types/trip';
 import {
@@ -15,6 +16,7 @@ import {
   getMemberColor,
   type CapacityCounts,
 } from '../utils/validation';
+import { formatArchivePriorStatusLabel } from '../utils/deletedArchive';
 
 type PdfGroupMode = 'bus_then_color' | 'by_bus' | 'by_color' | 'unified';
 type PdfStatusScope = 'active_only' | 'paid_only' | 'all_including_cancelled';
@@ -53,6 +55,7 @@ interface AdminPdfExportModalProps {
   canExportPhones: boolean;
   allRegistrations: RegistrationRecord[];
   filteredRegistrations: RegistrationRecord[];
+  deletedArchive: DeletedMemberRecord[];
   capacities: CapacityCounts;
   hasActiveFilters: boolean;
   onClose: () => void;
@@ -75,6 +78,7 @@ export function AdminPdfExportModal({
   canExportPhones,
   allRegistrations,
   filteredRegistrations,
+  deletedArchive,
   capacities,
   hasActiveFilters,
   onClose,
@@ -84,6 +88,7 @@ export function AdminPdfExportModal({
   const [dataScope, setDataScope] = useState<PdfDataScope>(hasActiveFilters ? 'filtered' : 'all');
   const [includePhones, setIncludePhones] = useState(canExportPhones);
   const [includeCheckboxes, setIncludeCheckboxes] = useState(true);
+  const [includeDeletedArchive, setIncludeDeletedArchive] = useState(true);
   const [pageBreakBetweenSections, setPageBreakBetweenSections] = useState(true);
 
   const showPhones = canExportPhones && includePhones;
@@ -99,6 +104,7 @@ export function AdminPdfExportModal({
   useEffect(() => {
     if (!isOpen) return;
     setDataScope(hasActiveFilters ? 'filtered' : 'all');
+    setIncludeDeletedArchive(true);
   }, [isOpen, hasActiveFilters]);
 
   useEffect(() => {
@@ -156,6 +162,20 @@ export function AdminPdfExportModal({
       cancelled,
     };
   }, [flatRows]);
+
+  const archivedDeletedRows = useMemo(() => {
+    return deletedArchive.map((rec) => ({
+      ...rec,
+      phone: canExportPhones ? rec.phone : '',
+      age: calculateAgeFromBirthDate(rec.birthDate),
+      recipientLabel: LABELS.recipients[rec.recipient] || '',
+      priorStatusLabel: formatArchivePriorStatusLabel(rec),
+    }));
+  }, [deletedArchive, canExportPhones]);
+
+  const showDeletedArchiveSection = includeDeletedArchive && archivedDeletedRows.length > 0;
+  const totalExportRowsCount =
+    summaryCounts.total + (showDeletedArchiveSection ? archivedDeletedRows.length : 0);
 
   const sections = useMemo<RosterSection[]>(() => {
     const buildSection = (
@@ -375,7 +395,7 @@ export function AdminPdfExportModal({
       </div>
 
       {/* Sections */}
-      {sections.length === 0 ? (
+      {sections.length === 0 && !showDeletedArchiveSection ? (
         <div className="rounded-lg border border-[#E4DDD2] bg-[#FAF8F4] px-6 py-10 text-center text-sm text-[#6B6155]">
           لا يوجد مشاركون مطابقون للخيارات المحددة حالياً.
         </div>
@@ -514,6 +534,107 @@ export function AdminPdfExportModal({
           </section>
         ))
       )}
+
+      {/* Permanent Deleted / Cancelled Archive Section */}
+      {showDeletedArchiveSection && (
+        <section
+          aria-label="سجل الأسماء الملغية والمحذوفة من الفواتير"
+          className={
+            forPrint && pageBreakBetweenSections && sections.length > 0
+              ? 'pdf-section-break space-y-2'
+              : 'space-y-2 pt-2'
+          }
+        >
+          <div className="pdf-avoid-break flex flex-wrap items-center justify-between gap-2 border-b-2 border-red-300 pb-1.5">
+            <div className="flex items-center gap-2">
+              <span
+                className="inline-block h-3 w-3 rounded-xs shrink-0 bg-red-700"
+                aria-hidden="true"
+              />
+              <h2 className="font-display text-base font-extrabold text-red-900">
+                سجل الأسماء الملغية والمحذوفة من الفواتير (أرشيف دائم)
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-red-800 tabular-nums">
+              <span>إجمالي المحذوفين المحفوظين: {archivedDeletedRows.length} فرد</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-normal text-[#5C5349]">محفوظ للرجوع إليه ولا يظهر بالفواتير</span>
+            </div>
+          </div>
+
+          <div className={forPrint ? '' : 'overflow-x-auto'}>
+            <table className="w-full border-collapse text-right text-xs">
+              <thead>
+                <tr className="border-y border-red-200 bg-red-50/70 text-[11px] font-bold text-red-950">
+                  <th className="w-9 px-2 py-2 text-center">#</th>
+                  <th className="px-2.5 py-2">الاسم الثلاثي</th>
+                  {showPhones && <th className="px-2 py-2">رقم الهاتف</th>}
+                  <th className="w-12 px-2 py-2 text-center">العمر</th>
+                  <th className="px-2 py-2">الباص</th>
+                  <th className="px-2 py-2">القروب</th>
+                  <th className="px-2 py-2">الحالة</th>
+                  <th className="px-2 py-2">المستلم</th>
+                  <th className="px-2 py-2">تاريخ المسح</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-red-100">
+                {archivedDeletedRows.map((row, idx) => (
+                  <tr
+                    key={`archived_${row.memberId}_${idx}`}
+                    className={idx % 2 === 1 ? 'bg-red-50/35' : 'bg-white'}
+                  >
+                    <td className="px-2 py-1.5 text-center font-mono-num text-[11px] font-semibold text-[#5C5349] tabular-nums">
+                      {idx + 1}
+                    </td>
+                    <td className="px-2.5 py-1.5 font-bold text-red-900">
+                      <span>{row.name}</span>
+                    </td>
+                    {showPhones && (
+                      <td
+                        className="px-2 py-1.5 font-mono-num text-[11px] text-[#4E463D] tabular-nums whitespace-nowrap"
+                        dir="ltr"
+                      >
+                        {row.phone || '—'}
+                      </td>
+                    )}
+                    <td className="px-2 py-1.5 text-center font-mono-num text-[11px] text-[#4E463D] tabular-nums">
+                      {row.age !== null ? row.age : '—'}
+                    </td>
+                    <td className="px-2 py-1.5 text-[11px] text-[#1E1A16] whitespace-nowrap">
+                      {row.bus ? LABELS.buses[row.bus] : row.isServant ? 'خادم' : '—'}
+                    </td>
+                    <td className="px-2 py-1.5 text-[11px] font-semibold whitespace-nowrap">
+                      {row.colorGroup ? (
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="inline-block h-2 w-2 rounded-xs shrink-0"
+                            style={{ backgroundColor: COLOR_HEX_MAP[row.colorGroup] }}
+                          />
+                          <span>{LABELS.colors[row.colorGroup]}</span>
+                        </span>
+                      ) : (
+                        <span className="text-[#7B7165]">—</span>
+                      )}
+                    </td>
+                    <td className="px-2 py-1.5 text-[11px] font-bold text-red-800 whitespace-nowrap">
+                      محذوف من الفواتير
+                      <span className="block text-[10px] font-normal text-[#6B6155]">
+                        {row.priorStatusLabel}
+                      </span>
+                    </td>
+                    <td className="px-2 py-1.5 text-[11px] text-[#5C5349] whitespace-nowrap">
+                      {row.recipientLabel}
+                    </td>
+                    <td className="px-2 py-1.5 font-mono-num text-[10px] text-[#5C5349] tabular-nums whitespace-nowrap">
+                      {row.deletedAt}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 
@@ -642,6 +763,18 @@ export function AdminPdfExportModal({
                 <span>إضافة عمود «حضور ☐» للنداء في الباص</span>
               </label>
 
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeDeletedArchive}
+                  onChange={(e) => setIncludeDeletedArchive(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#D4CBBF] accent-red-700"
+                />
+                <span>
+                  تضمين سجل المحذوفين من الفواتير — أرشيف دائم ({archivedDeletedRows.length})
+                </span>
+              </label>
+
               {groupMode !== 'unified' && (
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
@@ -678,12 +811,15 @@ export function AdminPdfExportModal({
               </button>
               <button
                 type="button"
-                disabled={flatRows.length === 0}
+                disabled={totalExportRowsCount === 0}
                 onClick={handlePrintToPdf}
                 className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#9A5B25] px-5 py-2 text-xs font-bold text-white transition-colors hover:bg-[#7C4518] disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
                 <Printer className="h-4 w-4" />
-                <span>حفظ / طباعة كملف PDF ({summaryCounts.total} فرد)</span>
+                <span>
+                  حفظ / طباعة كملف PDF ({summaryCounts.total} فرد
+                  {showDeletedArchiveSection ? ` + ${archivedDeletedRows.length} أرشيف` : ''})
+                </span>
               </button>
             </div>
           </div>

@@ -156,7 +156,31 @@ export const ADMIN_PIN_HASH_KEY = 'trip_admin_pin_hash_v2';
 export const ADMIN_SESSION_KEY = 'trip_admin_session_v1';
 export const ATTENDANCE_MARKS_STORAGE_KEY = 'trip_attendance_marks_v1';
 export const ATTENDANCE_USERS_STORAGE_KEY = 'trip_attendance_users_v1';
+export const DELETED_ARCHIVE_STORAGE_KEY = 'trip_deleted_archive_v1';
 export const ADMIN_STRESS_SECRET = 'THREEYOUTH_ANTHONY_2026_ADMIN';
+
+export type DeleteArchiveReason = 'member_deleted' | 'invoice_deleted';
+
+export interface DeletedMemberRecord {
+  id: string;
+  regId: number;
+  memberId: string;
+  name: string;
+  phone: string;
+  birthDate?: string;
+  isMain: boolean;
+  isServant?: boolean;
+  wasPaid: boolean;
+  wasCancelled: boolean;
+  bus?: BusKey;
+  colorGroup?: ColorGroupKey;
+  isGroup: boolean;
+  recipient: RecipientKey;
+  paymentMethod: PaymentMethodKey;
+  registeredAt: string;
+  deletedAt: string;
+  deleteReason: DeleteArchiveReason;
+}
 
 export type AttendancePhase = 'going' | 'returning';
 export type AttendanceRole = 'super_admin' | 'helper';

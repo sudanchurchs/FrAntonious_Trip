@@ -10,6 +10,7 @@ import {
   DEFAULT_CAPACITY_LIMITS,
   DEFAULT_TRIP_SETTINGS,
   DEFAULT_WHATSAPP_NUMBERS,
+  DELETED_ARCHIVE_STORAGE_KEY,
   LABELS,
   SETTINGS_STORAGE_KEY,
   STORAGE_KEY,
@@ -19,6 +20,7 @@ import {
   type BusKey,
   type CapacityLimits,
   type ColorGroupKey,
+  type DeletedMemberRecord,
   type RecipientKey,
   type RegistrationRecord,
   type TripSettings,
@@ -35,6 +37,13 @@ import {
   validateAdminMemberName,
   type CapacityCounts,
 } from './utils/validation';
+import {
+  extractDeletedRecordFromMember,
+  extractDeletedRecordsFromRegistration,
+  loadLocalDeletedArchive,
+  mergeDeletedArchives,
+  saveLocalDeletedArchive,
+} from './utils/deletedArchive';
 import {
   getActiveGoogleScriptUrl,
   isValidGoogleScriptUrl,
@@ -176,6 +185,9 @@ export default function App() {
     loadAdminSession
   );
   const [registrations, setRegistrations] = useState<RegistrationRecord[]>(loadInitialRegistrations);
+  const [deletedArchive, setDeletedArchive] = useState<DeletedMemberRecord[]>(
+    loadLocalDeletedArchive
+  );
   const [tripSettings, setTripSettings] = useState<TripSettings>(loadInitialTripSettings);
   const [capacityLimits, setCapacityLimits] = useState<CapacityLimits>(loadInitialCapacityLimits);
   const [visitorAnalytics, setVisitorAnalytics] = useState<VisitorAnalyticsData>(
@@ -328,6 +340,25 @@ export default function App() {
     []
   );
 
+  const appendAndPersistDeletedArchive = useCallback(
+    (incoming: DeletedMemberRecord[], broadcast = true) => {
+      if (!incoming || incoming.length === 0) return;
+      setDeletedArchive((prev) => {
+        const merged = mergeDeletedArchives(prev, incoming);
+        saveLocalDeletedArchive(merged);
+        if (broadcast) {
+          postSyncMessage({
+            type: 'DELETED_ARCHIVE_UPDATED',
+            deletedArchive: merged,
+            ts: Date.now(),
+          });
+        }
+        return merged;
+      });
+    },
+    [postSyncMessage]
+  );
+
   const syncFromSheets = useCallback(
     async (
       urlOverride?: string,
@@ -400,6 +431,9 @@ export default function App() {
             // ignore storage errors
           }
         }
+        if (Array.isArray(res.deletedArchive) && res.deletedArchive.length > 0) {
+          appendAndPersistDeletedArchive(res.deletedArchive, true);
+        }
         if (Array.isArray(res.registrations)) {
           const stillLatestFetch = myFetchSeq === fetchSeqRef.current;
           const noNewLocalMutation = startMutationSeq === mutationSeqRef.current;
@@ -426,6 +460,7 @@ export default function App() {
     [
       googleScriptUrl,
       applyRegistrationsIfChanged,
+      appendAndPersistDeletedArchive,
       persistAndApplyTripSettings,
       persistAndApplyCapacityLimits,
     ]
@@ -739,6 +774,11 @@ export default function App() {
             return;
           }
 
+          if (data.type === 'DELETED_ARCHIVE_UPDATED' && Array.isArray(data.deletedArchive)) {
+            appendAndPersistDeletedArchive(data.deletedArchive as DeletedMemberRecord[], false);
+            return;
+          }
+
           if (data.type === 'REGISTRATIONS_UPDATED' && Array.isArray(data.registrations)) {
             if (data.confirmed) {
               remoteMutationLockUntilRef.current = 0;
@@ -755,6 +795,18 @@ export default function App() {
     }
 
     const handleStorageEvent = (e: StorageEvent) => {
+      if (e.key === DELETED_ARCHIVE_STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            appendAndPersistDeletedArchive(parsed as DeletedMemberRecord[], false);
+          }
+        } catch {
+          // ignore invalid JSON
+        }
+        return;
+      }
+
       if (e.key === SETTINGS_STORAGE_KEY && e.newValue && !isSavingSettingsRef.current) {
         try {
           const parsed = normalizeTripSettings(JSON.parse(e.newValue));
@@ -802,7 +854,12 @@ export default function App() {
       syncChannelRef.current = null;
       channel?.close();
     };
-  }, [applyRegistrationsIfChanged, persistAndApplyTripSettings, persistAndApplyCapacityLimits]);
+  }, [
+    applyRegistrationsIfChanged,
+    appendAndPersistDeletedArchive,
+    persistAndApplyTripSettings,
+    persistAndApplyCapacityLimits,
+  ]);
 
   useEffect(() => {
     const handleLocationChange = () => {
@@ -1798,7 +1855,17 @@ export default function App() {
     async (regId: number, memberId: string): Promise<string | null> => {
       setCloudNotice('');
 
+      const targetReg = registrations.find((reg) => reg.id === regId);
+      const targetMember = targetReg?.members.find((m) => m.id === memberId);
+      const localArchivedEntry =
+        targetReg && targetMember
+          ? extractDeletedRecordFromMember(targetReg, targetMember, 'member_deleted')
+          : null;
+
       if (!isCloudConnected) {
+        if (localArchivedEntry) {
+          appendAndPersistDeletedArchive([localArchivedEntry], true);
+        }
         commitLocalRegistrations((prev) =>
           prev
             .map((reg) =>
@@ -1826,6 +1893,14 @@ export default function App() {
           return rawErr.includes('عملية غير معروفة: delete')
             ? 'يرجى تحديث كود Google Apps Script ونشر إصدار جديد (New version) لتفعيل المسح النهائي من الشيت.'
             : rawErr;
+        }
+
+        const archiveToPersist: DeletedMemberRecord[] = [
+          ...(Array.isArray(res.deletedArchive) ? res.deletedArchive : []),
+          ...(localArchivedEntry ? [localArchivedEntry] : []),
+        ];
+        if (archiveToPersist.length > 0) {
+          appendAndPersistDeletedArchive(archiveToPersist, true);
         }
 
         if (res.capacities) {
@@ -1862,8 +1937,10 @@ export default function App() {
       }
     },
     [
+      registrations,
       isCloudConnected,
       googleScriptUrl,
+      appendAndPersistDeletedArchive,
       commitLocalRegistrations,
       applyRegistrationsIfChanged,
       persistAndApplyCapacityLimits,
@@ -1875,7 +1952,15 @@ export default function App() {
     async (regId: number): Promise<string | null> => {
       setCloudNotice('');
 
+      const targetReg = registrations.find((reg) => reg.id === regId);
+      const localArchivedEntries = targetReg
+        ? extractDeletedRecordsFromRegistration(targetReg)
+        : [];
+
       if (!isCloudConnected) {
+        if (localArchivedEntries.length > 0) {
+          appendAndPersistDeletedArchive(localArchivedEntries, true);
+        }
         commitLocalRegistrations((prev) => prev.filter((reg) => reg.id !== regId));
         setLiveAvailability(null);
         return null;
@@ -1892,6 +1977,14 @@ export default function App() {
           return rawErr.includes('عملية غير معروفة: delete')
             ? 'يرجى تحديث كود Google Apps Script ونشر إصدار جديد (New version) لتفعيل مسح الفاتورة نهائياً من الشيت.'
             : rawErr;
+        }
+
+        const archiveToPersist: DeletedMemberRecord[] = [
+          ...(Array.isArray(res.deletedArchive) ? res.deletedArchive : []),
+          ...localArchivedEntries,
+        ];
+        if (archiveToPersist.length > 0) {
+          appendAndPersistDeletedArchive(archiveToPersist, true);
         }
 
         if (res.capacities) {
@@ -1917,8 +2010,10 @@ export default function App() {
       }
     },
     [
+      registrations,
       isCloudConnected,
       googleScriptUrl,
+      appendAndPersistDeletedArchive,
       commitLocalRegistrations,
       applyRegistrationsIfChanged,
       persistAndApplyCapacityLimits,
@@ -2054,6 +2149,7 @@ export default function App() {
           <AdminPanelView
             currentOrganizer={authenticatedOrganizer}
             registrations={registrations}
+            deletedArchive={deletedArchive}
             capacities={capacities}
             capacityLimits={capacityLimits}
             onSaveCapacities={handleSaveCapacities}

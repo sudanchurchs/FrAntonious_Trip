@@ -14,12 +14,18 @@ import {
   type BusKey,
   type CapacityLimits,
   type ColorGroupKey,
+  type DeletedMemberRecord,
   type MemberRecord,
   type PaymentMethodKey,
   type RecipientKey,
   type RegistrationRecord,
   type WhatsAppConfig,
 } from '../types/trip';
+import {
+  buildDeletedArchiveExcelRow,
+  filterDeletedArchiveForExport,
+  neutralizeCsvCell,
+} from './deletedArchive';
 
 const COLOR_GROUP_MIGRATION_MAP: Record<string, ColorGroupKey> = {
   pink: 'pink',
@@ -747,19 +753,26 @@ export function migrateLegacyRegistrations(rawList: unknown): RegistrationRecord
   });
 }
 
-export function exportRegistrationsToCSV(
+export function buildRegistrationsCsvContent(
   filtered: RegistrationRecord[],
-  filenameSuffix: string,
   memberFilters?: { bus?: 'all' | BusKey; color?: 'all' | ColorGroupKey },
-  options?: { includePhones?: boolean }
-): void {
+  options?: { includePhones?: boolean },
+  deletedArchive: DeletedMemberRecord[] = []
+): string {
   const includePhones = Boolean(options?.includePhones);
   let csvContent = includePhones
-    ? '\uFEFFكود الحجز,الاسم,الهاتف,تاريخ الميلاد,العمر,الصفة,حالة الفرد,الباص,المجموعة,المستلم,طريقة الدفع,المبلغ المدفوع للفرد,التاريخ\n'
-    : '\uFEFFكود الحجز,الاسم,تاريخ الميلاد,العمر,الصفة,حالة الفرد,الباص,المجموعة,المستلم,طريقة الدفع,المبلغ المدفوع للفرد,التاريخ\n';
+    ? '\uFEFFكود الحجز,الاسم,الهاتف,تاريخ الميلاد,العمر,الصفة,حالة الفرد,الباص,المجموعة,المستلم,طريقة الدفع,المبلغ المدفوع للفرد,تاريخ التسجيل,تاريخ المسح\n'
+    : '\uFEFFكود الحجز,الاسم,تاريخ الميلاد,العمر,الصفة,حالة الفرد,الباص,المجموعة,المستلم,طريقة الدفع,المبلغ المدفوع للفرد,تاريخ التسجيل,تاريخ المسح\n';
 
   const busFilter = memberFilters?.bus ?? 'all';
   const colorFilter = memberFilters?.color ?? 'all';
+
+  const appendRow = (rowValues: Array<string | number>) => {
+    const row = rowValues
+      .map((val) => `"${neutralizeCsvCell(val).replace(/"/g, '""')}"`)
+      .join(',');
+    csvContent += `${row}\r\n`;
+  };
 
   for (const r of filtered) {
     for (const m of r.members) {
@@ -770,7 +783,7 @@ export function exportRegistrationsToCSV(
       const statusText = m.cancelled ? 'ملغي' : m.paid ? 'مدفوع' : 'لم يدفع';
       const paidAmount = !m.cancelled && m.paid ? TICKET_PRICE : 0;
       const mAge = calculateAgeFromBirthDate(m.birthDate);
-      const rowValues = [
+      appendRow([
         r.id,
         m.name,
         ...(includePhones ? [m.phone || ''] : []),
@@ -784,14 +797,52 @@ export function exportRegistrationsToCSV(
         LABELS.payments[r.paymentMethod] || r.paymentMethod,
         paidAmount,
         r.timestamp,
-      ];
-      const row = rowValues
-        .map((val) => `"${String(val).replace(/"/g, '""')}"`)
-        .join(',');
-      csvContent += `${row}\r\n`;
+        '',
+      ]);
     }
   }
 
+  const archivedRows = filterDeletedArchiveForExport(deletedArchive, {
+    bus: busFilter,
+    color: colorFilter,
+  });
+
+  for (const rec of archivedRows) {
+    const mAge = calculateAgeFromBirthDate(rec.birthDate);
+    appendRow([
+      rec.regId || '',
+      rec.name,
+      ...(includePhones ? [rec.phone || ''] : []),
+      rec.birthDate || '',
+      mAge !== null ? mAge : '',
+      rec.isServant ? 'خادم' : rec.isMain ? 'رئيسي' : 'مرافق',
+      'ملغي ومحذوف من الفواتير (أرشيف دائم)',
+      rec.bus ? LABELS.buses[rec.bus] || rec.bus : '—',
+      rec.colorGroup ? LABELS.colors[rec.colorGroup] || rec.colorGroup : '—',
+      LABELS.recipients[rec.recipient] || '',
+      LABELS.payments[rec.paymentMethod] || rec.paymentMethod,
+      0,
+      rec.registeredAt || '',
+      rec.deletedAt || '',
+    ]);
+  }
+
+  return csvContent;
+}
+
+export function exportRegistrationsToCSV(
+  filtered: RegistrationRecord[],
+  filenameSuffix: string,
+  memberFilters?: { bus?: 'all' | BusKey; color?: 'all' | ColorGroupKey },
+  options?: { includePhones?: boolean },
+  deletedArchive: DeletedMemberRecord[] = []
+): void {
+  const csvContent = buildRegistrationsCsvContent(
+    filtered,
+    memberFilters,
+    options,
+    deletedArchive
+  );
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
@@ -954,17 +1005,19 @@ export function matchesRegistrationSearch(reg: RegistrationRecord, rawQuery: str
 }
 
 /**
- * Exports filtered registrations and full trip summary into a native Excel (.xlsx)
- * workbook with RTL sheet direction and formatted column widths.
+ * Builds the native Excel (.xlsx) workbook with RTL sheets:
+ * 1) 'قائمة المسجلين' (filtered active/invoice records)
+ * 2) 'ملخص الحسابات والسعة' (financials, capacities, and permanent archive count)
+ * 3) 'سجل الملغيين والمحذوفين' (permanent append-only archive of deleted & cancelled records)
  */
-export function exportRegistrationsToExcel(
+export function buildRegistrationsExcelWorkbook(
   filtered: RegistrationRecord[],
   allRegistrations: RegistrationRecord[],
-  filenameSuffix: string,
   limits: CapacityLimits = DEFAULT_CAPACITY_LIMITS,
   memberFilters?: { bus?: 'all' | BusKey; color?: 'all' | ColorGroupKey },
-  options?: { includePhones?: boolean }
-): void {
+  options?: { includePhones?: boolean },
+  deletedArchive: DeletedMemberRecord[] = []
+): XLSX.WorkBook {
   const includePhones = Boolean(options?.includePhones);
   const memberRows: Record<string, string | number>[] = [];
   const busFilter = memberFilters?.bus ?? 'all';
@@ -1090,11 +1143,15 @@ export function exportRegistrationsToExcel(
       caps.colors[c.key].pending,
       caps.colors[c.key].isFull ? 'القروب اكتمل' : 'متاح',
     ]),
+    [],
+    ['أرشيف الملغيين والمحذوفين (دائم)', 'عدد الأفراد'],
+    ['المحذوفون نهائياً من الفواتير (محفوظون في الأرشيف)', deletedArchive.length],
+    ['الملغيون حالياً داخل الفواتير', overall.cancelledPersons],
   ];
 
   const summarySheet = XLSX.utils.aoa_to_sheet(summaryRows);
   summarySheet['!cols'] = [
-    { wch: 30 },
+    { wch: 36 },
     { wch: 16 },
     { wch: 16 },
     { wch: 16 },
@@ -1104,11 +1161,102 @@ export function exportRegistrationsToExcel(
   ];
   summarySheet['!views'] = [{ RTL: true }];
 
+  // Sheet 3: Permanent Archive of Deleted & Cancelled Attendees (NEVER lost on invoice deletion)
+  const archiveRows: Record<string, string | number>[] = [];
+  const seenArchiveIds = new Set<string>();
+
+  for (const rec of deletedArchive) {
+    seenArchiveIds.add(rec.memberId);
+    archiveRows.push(
+      buildDeletedArchiveExcelRow(rec, {
+        includePhones,
+        age: calculateAgeFromBirthDate(rec.birthDate),
+        statusLabel: 'ملغي ومحذوف من الفواتير',
+      })
+    );
+  }
+
+  for (const r of allRegistrations) {
+    if (r.isTest) continue;
+    for (const m of r.members) {
+      if (!m.cancelled || seenArchiveIds.has(m.id)) continue;
+      const mBus = getMemberBus(m, r);
+      const mColor = getMemberColor(m, r);
+      const mAge = calculateAgeFromBirthDate(m.birthDate);
+      archiveRows.push({
+        'كود الحجز': r.id,
+        'الاسم الثلاثي': m.name,
+        ...(includePhones ? { 'رقم الهاتف': m.phone || '—' } : {}),
+        'تاريخ الميلاد': m.birthDate || '—',
+        العمر: mAge !== null ? mAge : '—',
+        الصفة: r.isServant ? 'خادم (مسؤول رحلة)' : m.isMain ? 'مشترك رئيسي' : 'مرافق',
+        'حالة الأرشيف': 'ملغي (ما زال بالفواتير)',
+        'الحالة قبل المسح': 'ملغي',
+        'سبب الحذف': 'لم يُمسح بعد',
+        الباص: mBus ? LABELS.buses[mBus] || mBus : '—',
+        'القروب اللوني': mColor ? LABELS.colors[mColor] || mColor : '—',
+        'المسؤول المستلم': LABELS.recipients[r.recipient] || '',
+        'طريقة الدفع': LABELS.payments[r.paymentMethod] || r.paymentMethod,
+        'تاريخ التسجيل': r.timestamp || '—',
+        'تاريخ المسح': '—',
+      });
+    }
+  }
+
+  const archiveSheet = XLSX.utils.json_to_sheet(
+    archiveRows.length > 0
+      ? archiveRows
+      : [{ ملاحظة: 'لا توجد أسماء ملغية أو محذوفة من الفواتير حتى الآن' }]
+  );
+  archiveSheet['!cols'] = [
+    { wch: 16 },
+    { wch: 26 },
+    ...(includePhones ? [{ wch: 18 }] : []),
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 14 },
+    { wch: 24 },
+    { wch: 22 },
+    { wch: 20 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 22 },
+    { wch: 22 },
+  ];
+  archiveSheet['!views'] = [{ RTL: true }];
+
   const workbook = XLSX.utils.book_new();
   workbook.Workbook = { Views: [{ RTL: true }] };
   XLSX.utils.book_append_sheet(workbook, membersSheet, 'قائمة المسجلين');
   XLSX.utils.book_append_sheet(workbook, summarySheet, 'ملخص الحسابات والسعة');
+  XLSX.utils.book_append_sheet(workbook, archiveSheet, 'سجل الملغيين والمحذوفين');
 
+  return workbook;
+}
+
+/**
+ * Exports filtered registrations, trip summary, and the permanent deleted/cancelled archive
+ * into a native Excel (.xlsx) workbook with RTL sheet direction and formatted column widths.
+ */
+export function exportRegistrationsToExcel(
+  filtered: RegistrationRecord[],
+  allRegistrations: RegistrationRecord[],
+  filenameSuffix: string,
+  limits: CapacityLimits = DEFAULT_CAPACITY_LIMITS,
+  memberFilters?: { bus?: 'all' | BusKey; color?: 'all' | ColorGroupKey },
+  options?: { includePhones?: boolean },
+  deletedArchive: DeletedMemberRecord[] = []
+): void {
+  const workbook = buildRegistrationsExcelWorkbook(
+    filtered,
+    allRegistrations,
+    limits,
+    memberFilters,
+    options,
+    deletedArchive
+  );
   const dateTag = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(workbook, `رحلة_دير_الانبا_انطونيوس_${filenameSuffix}_${dateTag}.xlsx`);
 }

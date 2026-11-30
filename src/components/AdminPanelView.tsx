@@ -38,6 +38,7 @@ import {
   type BusKey,
   type CapacityLimits,
   type ColorGroupKey,
+  type DeletedMemberRecord,
   type PaymentMethodKey,
   type RecipientKey,
   type RegistrationRecord,
@@ -79,6 +80,7 @@ const LAZY_PAGE_SIZE = 20;
 interface AdminPanelViewProps {
   currentOrganizer: RecipientKey;
   registrations: RegistrationRecord[];
+  deletedArchive: DeletedMemberRecord[];
   capacities: CapacityCounts;
   capacityLimits: CapacityLimits;
   onSaveCapacities: (nextLimits: CapacityLimits) => Promise<string | null>;
@@ -131,6 +133,7 @@ interface AdminPanelViewProps {
 export function AdminPanelView({
   currentOrganizer,
   registrations,
+  deletedArchive,
   capacities,
   capacityLimits,
   onSaveCapacities,
@@ -664,7 +667,8 @@ export function AdminPanelView({
                     exportFileSuffix,
                     capacityLimits,
                     { bus: filterBus, color: filterColor },
-                    { includePhones: true }
+                    { includePhones: true },
+                    deletedArchive
                   )
                 }
                 className="inline-flex min-h-[40px] items-center gap-2 rounded-r-lg bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-800 whitespace-nowrap cursor-pointer"
@@ -693,7 +697,8 @@ export function AdminPanelView({
                         exportFileSuffix,
                         capacityLimits,
                         { bus: filterBus, color: filterColor },
-                        { includePhones: true }
+                        { includePhones: true },
+                        deletedArchive
                       );
                     }}
                     className="flex w-full items-center gap-2 px-3.5 py-2.5 text-right text-xs font-bold text-[#1E1A16] transition-colors hover:bg-[#F5F1E9] cursor-pointer"
@@ -711,7 +716,8 @@ export function AdminPanelView({
                         exportFileSuffix,
                         capacityLimits,
                         { bus: filterBus, color: filterColor },
-                        { includePhones: false }
+                        { includePhones: false },
+                        deletedArchive
                       );
                     }}
                     className="flex w-full items-center gap-2 border-t border-[#EFEAE1] px-3.5 py-2.5 text-right text-xs font-semibold text-[#4E463D] transition-colors hover:bg-[#F5F1E9] cursor-pointer"
@@ -732,7 +738,8 @@ export function AdminPanelView({
                   exportFileSuffix,
                   capacityLimits,
                   { bus: filterBus, color: filterColor },
-                  { includePhones: false }
+                  { includePhones: false },
+                  deletedArchive
                 )
               }
               className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-800 whitespace-nowrap cursor-pointer"
@@ -752,7 +759,8 @@ export function AdminPanelView({
                   bus: filterBus,
                   color: filterColor,
                 },
-                { includePhones: canExportPhones }
+                { includePhones: canExportPhones },
+                deletedArchive
               )
             }
             className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#D4CBBF] bg-white px-3.5 py-2 text-xs font-semibold text-[#1E1A16] transition-colors hover:bg-[#F5F1E9] whitespace-nowrap cursor-pointer"
@@ -1444,10 +1452,13 @@ export function AdminPanelView({
                 </h2>
                 <p className="mt-2 text-sm leading-relaxed text-[#4E463D]">
                   {pendingDeleteDialog.kind === 'member'
-                    ? `هل أنت متأكد من مسح (${pendingDeleteDialog.memberName}) نهائياً من الفاتورة؟ لن يمكن استرجاعه بعد المسح.`
+                    ? `هل أنت متأكد من مسح (${pendingDeleteDialog.memberName}) نهائياً من الفاتورة؟ لن يمكن استرجاعه للفواتير بعد المسح.`
                     : `هل أنت متأكد من مسح هذه الفاتورة بالكامل (${pendingDeleteDialog.reg.members.length} ${
                         pendingDeleteDialog.reg.members.length === 1 ? 'فرد' : 'أفراد'
-                      }) نهائياً من قاعدة البيانات؟ لن يمكن استرجاعها بعد المسح.`}
+                      }) نهائياً من الفواتير؟ لن يمكن استرجاعها بعد المسح.`}
+                </p>
+                <p className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs leading-relaxed text-amber-950">
+                  سيتم إزالة الاسم من الفواتير تماماً، مع حفظه تلقائياً بشكل دائم في سجل الأرشيف عند تصدير ملفات <strong>Excel</strong> و<strong>PDF</strong>.
                 </p>
               </div>
             </div>
@@ -1479,6 +1490,7 @@ export function AdminPanelView({
         canExportPhones={canExportPhones}
         allRegistrations={registrations}
         filteredRegistrations={filteredRegistrations}
+        deletedArchive={deletedArchive}
         capacities={capacities}
         hasActiveFilters={hasActiveFilters}
         onClose={() => setShowPdfModal(false)}

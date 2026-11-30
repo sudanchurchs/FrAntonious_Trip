@@ -365,6 +365,7 @@ interface RegistrationViewProps {
   availabilityVisibility: AvailabilityVisibility;
   manualUnavailable: ManualUnavailableMap;
   registrationClosed: boolean;
+  specialLinkMode?: boolean;
   onSubmittingChange?: (submitting: boolean) => void;
   onRegistrationClosedDetected?: () => void;
   onAddRegistration: (
@@ -381,6 +382,7 @@ export function RegistrationView({
   availabilityVisibility,
   manualUnavailable,
   registrationClosed,
+  specialLinkMode = false,
   onSubmittingChange,
   onRegistrationClosedDetected,
   onAddRegistration,
@@ -709,7 +711,7 @@ export function RegistrationView({
       return;
     }
 
-    if (!mainBirthDateValid) {
+    if (!specialLinkMode && !mainBirthDateValid) {
       setFormError(mainBirthDateError);
       return;
     }
@@ -759,10 +761,12 @@ export function RegistrationView({
           setFormError(`المرافق ${i + 1}: ${cPhoneErr}`);
           return;
         }
-        const cBirthRes = validateBirthDate(comp.birthDate);
-        if (!cBirthRes.valid) {
-          setFormError(`المرافق ${i + 1}: ${cBirthRes.message}`);
-          return;
+        if (!specialLinkMode) {
+          const cBirthRes = validateBirthDate(comp.birthDate);
+          if (!cBirthRes.valid) {
+            setFormError(`المرافق ${i + 1}: ${cBirthRes.message}`);
+            return;
+          }
         }
         if (!comp.bus) {
           setFormError(`المرافق ${i + 1}: يرجى اختيار الباص`);
@@ -801,7 +805,7 @@ export function RegistrationView({
         id: `${regId}_0`,
         name: fullName.trim().replace(/\s+/g, ' '),
         phone: formatEgyptianPhone(phoneDigits),
-        birthDate: birthDate.trim(),
+        ...(specialLinkMode ? {} : { birthDate: birthDate.trim() }),
         isMain: true,
         paid: false,
         cancelled: false,
@@ -818,7 +822,7 @@ export function RegistrationView({
           id: `${regId}_${idx + 1}`,
           name: comp.name.trim().replace(/\s+/g, ' '),
           phone: formatEgyptianPhone(comp.phone),
-          birthDate: comp.birthDate.trim(),
+          ...(specialLinkMode ? {} : { birthDate: comp.birthDate.trim() }),
           isMain: false,
           paid: false,
           cancelled: false,
@@ -832,6 +836,7 @@ export function RegistrationView({
     const newRecord: RegistrationRecord = {
       id: regId,
       requestId,
+      ...(specialLinkMode ? { isSpecialLink: true } : {}),
       isGroup: regType === 'group',
       members,
       bus: busChoice,
@@ -912,7 +917,7 @@ export function RegistrationView({
     };
   }, [confirmedBooking, whatsappDetails?.url]);
 
-  if (registrationClosed) {
+  if (registrationClosed && !specialLinkMode) {
     return <RegistrationClosedScreen />;
   }
 
@@ -920,6 +925,12 @@ export function RegistrationView({
     <div className="space-y-10 pb-16 pt-8 md:pt-12">
       {/* Unified Hero Header with Direct Scroll-to-Registration CTA */}
       <section className="mx-auto max-w-[960px] text-center">
+        {specialLinkMode && (
+          <p className="mb-3 inline-flex items-center rounded-md border border-[#DFD2C0] bg-[#FAF4EC] px-3 py-1 text-xs font-extrabold text-[#7C4518]">
+            رابط تسجيل خاص للمخدومين
+          </p>
+        )}
+
         <h1 className="font-display text-4xl font-extrabold leading-tight tracking-tight text-[#7C4518] sm:text-5xl lg:text-6xl">
           اجتماع شباب الثلاثة فتية
         </h1>
@@ -1308,47 +1319,49 @@ export function RegistrationView({
                 </div>
               </div>
 
-              <div className="mt-5 max-w-sm">
-                <label
-                  htmlFor="birthDate"
-                  className="mb-1.5 block text-sm font-semibold text-[#1E1A16]"
-                >
-                  تاريخ الميلاد <span className="text-red-600">*</span>
-                </label>
-                <input
-                  id="birthDate"
-                  type="date"
-                  dir="ltr"
-                  min="1920-01-01"
-                  max={maxBirthDate}
-                  value={birthDate}
-                  onChange={(e) => {
-                    setBirthDate(e.target.value);
-                    if (!birthDateTouched) setBirthDateTouched(true);
-                  }}
-                  onBlur={() => setBirthDateTouched(true)}
-                  aria-invalid={(birthDateTouched || submitAttempted) && !mainBirthDateValid}
-                  className={`w-full rounded-lg border px-3.5 py-2.5 font-mono-num text-sm text-[#1E1A16] transition-colors focus:outline-none ${
-                    (birthDateTouched || submitAttempted) && !mainBirthDateValid
-                      ? 'border-red-500 bg-red-50/40 focus:border-red-600'
-                      : birthDateTouched && mainBirthDateValid
-                        ? 'border-emerald-600 bg-emerald-50/20 focus:border-emerald-700'
-                        : 'border-[#D4CBBF] bg-white focus:border-[#9A5B25]'
-                  }`}
-                />
-                {(birthDateTouched || submitAttempted) && !mainBirthDateValid && (
-                  <p className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-red-700">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{mainBirthDateError}</span>
-                  </p>
-                )}
-                {birthDateTouched && mainBirthDateValid && (
-                  <p className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>تم إدخال تاريخ الميلاد بنجاح</span>
-                  </p>
-                )}
-              </div>
+              {!specialLinkMode && (
+                <div className="mt-5 max-w-sm">
+                  <label
+                    htmlFor="birthDate"
+                    className="mb-1.5 block text-sm font-semibold text-[#1E1A16]"
+                  >
+                    تاريخ الميلاد <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="birthDate"
+                    type="date"
+                    dir="ltr"
+                    min="1920-01-01"
+                    max={maxBirthDate}
+                    value={birthDate}
+                    onChange={(e) => {
+                      setBirthDate(e.target.value);
+                      if (!birthDateTouched) setBirthDateTouched(true);
+                    }}
+                    onBlur={() => setBirthDateTouched(true)}
+                    aria-invalid={(birthDateTouched || submitAttempted) && !mainBirthDateValid}
+                    className={`w-full rounded-lg border px-3.5 py-2.5 font-mono-num text-sm text-[#1E1A16] transition-colors focus:outline-none ${
+                      (birthDateTouched || submitAttempted) && !mainBirthDateValid
+                        ? 'border-red-500 bg-red-50/40 focus:border-red-600'
+                        : birthDateTouched && mainBirthDateValid
+                          ? 'border-emerald-600 bg-emerald-50/20 focus:border-emerald-700'
+                          : 'border-[#D4CBBF] bg-white focus:border-[#9A5B25]'
+                    }`}
+                  />
+                  {(birthDateTouched || submitAttempted) && !mainBirthDateValid && (
+                    <p className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-red-700">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>{mainBirthDateError}</span>
+                    </p>
+                  )}
+                  {birthDateTouched && mainBirthDateValid && (
+                    <p className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>تم إدخال تاريخ الميلاد بنجاح</span>
+                    </p>
+                  )}
+                </div>
+              )}
 
               {regType === 'group' && (
                 <div className="mt-5 space-y-4 rounded-lg border border-[#E4DDD2] bg-[#FAF8F4] p-4">
@@ -1555,47 +1568,49 @@ export function RegistrationView({
                             </div>
                           </div>
 
-                          {/* Companion Birth Date (directly after Name & Phone — no age displayed here) */}
-                          <div className="mt-4 max-w-sm">
-                            <label className="mb-1.5 block text-xs font-semibold text-[#1E1A16]">
-                              تاريخ الميلاد الخاص بالمرافق <span className="text-red-600">*</span>
-                            </label>
-                            <input
-                              type="date"
-                              dir="ltr"
-                              min="1920-01-01"
-                              max={maxBirthDate}
-                              value={comp.birthDate}
-                              onChange={(e) =>
-                                updateCompanion(comp.keyId, {
-                                  birthDate: e.target.value,
-                                  birthDateTouched: true,
-                                })
-                              }
-                              onBlur={() =>
-                                updateCompanion(comp.keyId, { birthDateTouched: true })
-                              }
-                              aria-invalid={showBirthErr}
-                              className={`w-full rounded-lg border bg-white px-3 py-2 font-mono-num text-sm text-[#1E1A16] focus:outline-none ${
-                                showBirthErr
-                                  ? 'border-red-500 bg-red-50/40'
-                                  : comp.birthDateTouched && cBirthValid
-                                    ? 'border-emerald-600'
-                                    : 'border-[#D4CBBF] focus:border-[#9A5B25]'
-                              }`}
-                            />
-                            {showBirthErr && (
-                              <p className="mt-1 flex items-start gap-1 text-xs font-semibold text-red-700">
-                                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                                <span>{cBirthRes.message}</span>
-                              </p>
-                            )}
-                            {comp.birthDateTouched && cBirthValid && (
-                              <p className="mt-1 text-xs font-medium text-emerald-700">
-                                تم إدخال تاريخ الميلاد بنجاح
-                              </p>
-                            )}
-                          </div>
+                          {/* Companion Birth Date (hidden on special attendees link) */}
+                          {!specialLinkMode && (
+                            <div className="mt-4 max-w-sm">
+                              <label className="mb-1.5 block text-xs font-semibold text-[#1E1A16]">
+                                تاريخ الميلاد الخاص بالمرافق <span className="text-red-600">*</span>
+                              </label>
+                              <input
+                                type="date"
+                                dir="ltr"
+                                min="1920-01-01"
+                                max={maxBirthDate}
+                                value={comp.birthDate}
+                                onChange={(e) =>
+                                  updateCompanion(comp.keyId, {
+                                    birthDate: e.target.value,
+                                    birthDateTouched: true,
+                                  })
+                                }
+                                onBlur={() =>
+                                  updateCompanion(comp.keyId, { birthDateTouched: true })
+                                }
+                                aria-invalid={showBirthErr}
+                                className={`w-full rounded-lg border bg-white px-3 py-2 font-mono-num text-sm text-[#1E1A16] focus:outline-none ${
+                                  showBirthErr
+                                    ? 'border-red-500 bg-red-50/40'
+                                    : comp.birthDateTouched && cBirthValid
+                                      ? 'border-emerald-600'
+                                      : 'border-[#D4CBBF] focus:border-[#9A5B25]'
+                                }`}
+                              />
+                              {showBirthErr && (
+                                <p className="mt-1 flex items-start gap-1 text-xs font-semibold text-red-700">
+                                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                  <span>{cBirthRes.message}</span>
+                                </p>
+                              )}
+                              {comp.birthDateTouched && cBirthValid && (
+                                <p className="mt-1 text-xs font-medium text-emerald-700">
+                                  تم إدخال تاريخ الميلاد بنجاح
+                                </p>
+                              )}
+                            </div>
+                          )}
 
                           {/* Per-Companion Bus & Color Selection */}
                           <div className="mt-4 space-y-3.5 rounded-lg border border-[#E4DDD2] bg-white/80 p-3.5">

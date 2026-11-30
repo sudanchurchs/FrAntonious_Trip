@@ -1399,14 +1399,15 @@ function handleCreate_(ss, sheet, payload) {
 
   const isTest = Boolean(payload.isTest || reg.isTest);
   const isServant = Boolean(payload.isServant || reg.isServant);
+  const isSpecialLink = Boolean(payload.isSpecialLink || reg.isSpecialLink);
   if (isTest && String(payload.secret || '') !== ADMIN_SECRET) {
     return jsonOutput_({ ok: false, success: false, error: 'مفتاح اختبار الضغط غير مصرح به.' });
   }
 
   // حماية فورية: رفض أي تسجيل جديد للزوار إذا كان التسجيل مغلقاً من لوحة المنظمين
-  // ملاحظة: صفحة تسجيل الخدام المسؤولين عن الرحلة منفصلة تماماً ولا تتأثر بإغلاق التسجيل العام
+  // ملاحظة: صفحة تسجيل الخدام وصفحة التسجيل الخاصة بالمخدومين (?special=true) منفصلتان ولا تتأثران بإغلاق التسجيل العام
   var liveTripSettings = getTripSettings_();
-  if (!isTest && !isServant && liveTripSettings.registrationClosed) {
+  if (!isTest && !isServant && !isSpecialLink && liveTripSettings.registrationClosed) {
     return jsonOutput_({
       ok: false,
       success: false,
@@ -1523,9 +1524,9 @@ function handleCreate_(ss, sheet, payload) {
           : 'يوجد فرد بياناته غير مكتملة (الاسم أو رقم الهاتف).',
       });
     }
-    var vBirthDate = isServant ? '' : normalizeBirthDate_(vm.birthDate);
-    var vAge = isServant ? null : calculateAgeFromBirthDate_(vBirthDate);
-    if (!isTest && !isServant && (!vBirthDate || vAge === null)) {
+    var vBirthDate = isServant || isSpecialLink ? '' : normalizeBirthDate_(vm.birthDate);
+    var vAge = isServant || isSpecialLink ? null : calculateAgeFromBirthDate_(vBirthDate);
+    if (!isTest && !isServant && !isSpecialLink && (!vBirthDate || vAge === null)) {
       return jsonOutput_({
         ok: false,
         success: false,
@@ -1694,8 +1695,8 @@ function handleCreate_(ss, sheet, payload) {
     var m = reg.members[i];
     var cleanName = String(m.name || '').trim().replace(/\s+/g, ' ');
     var cleanPhone = isServant ? '' : String(m.phone || '').trim();
-    var cleanBirthDate = isServant ? '' : normalizeBirthDate_(m.birthDate);
-    var computedAge = isServant ? null : calculateAgeFromBirthDate_(cleanBirthDate);
+    var cleanBirthDate = isServant || isSpecialLink ? '' : normalizeBirthDate_(m.birthDate);
+    var computedAge = isServant || isSpecialLink ? null : calculateAgeFromBirthDate_(cleanBirthDate);
     var memberId = regId + '_' + i;
     var isMain = i === 0;
     var mBusKey = memberBusKeys[i] || undefined;

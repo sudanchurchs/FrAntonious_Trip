@@ -14,6 +14,7 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   KeyRound,
@@ -58,6 +59,7 @@ import {
   type CapacityCounts,
 } from '../utils/validation';
 import { isValidGoogleScriptUrl } from '../config/sheets';
+import { buildSpecialAttendeeUrl } from '../utils/viewRouting';
 import { saveAdminPin } from './AdminAuthGate';
 import {
   AdminCapacityBoard,
@@ -119,6 +121,7 @@ interface AdminPanelViewProps {
   onDeleteMember: (regId: number, memberId: string) => Promise<string | null>;
   onDeleteRegistration: (regId: number) => Promise<string | null>;
   onGoToRegister: () => void;
+  onOpenSpecialRegistration: () => void;
   onLogout: () => void;
 }
 
@@ -164,6 +167,7 @@ export function AdminPanelView({
   onDeleteMember,
   onDeleteRegistration,
   onGoToRegister,
+  onOpenSpecialRegistration,
   onLogout,
 }: AdminPanelViewProps) {
   const [filterRecipient, setFilterRecipient] = useState<'all' | RecipientKey>('all');
@@ -205,6 +209,7 @@ export function AdminPanelView({
   const [pinFeedback, setPinFeedback] = useState('');
   const [linkCopied, setLinkCopied] = useState(false);
   const [servantLinkCopied, setServantLinkCopied] = useState(false);
+  const [specialLinkCopied, setSpecialLinkCopied] = useState(false);
 
   const canExportPhones = currentOrganizer === 'mekhail';
   const isCloudConnected = isValidGoogleScriptUrl(googleScriptUrl);
@@ -545,6 +550,17 @@ export function AdminPanelView({
     }
   };
 
+  const handleCopySpecialAttendeeLink = async () => {
+    const specialUrl = buildSpecialAttendeeUrl(window.location.origin, window.location.pathname);
+    try {
+      await navigator.clipboard.writeText(specialUrl);
+      setSpecialLinkCopied(true);
+      setTimeout(() => setSpecialLinkCopied(false), 2200);
+    } catch {
+      setSpecialLinkCopied(false);
+    }
+  };
+
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
     filterRecipient !== 'all' ||
@@ -727,6 +743,34 @@ export function AdminPanelView({
             <Download className="h-4 w-4 text-[#5C5349]" />
             <span>تصدير CSV</span>
           </button>
+
+          {tripSettings.registrationClosed && (
+            <>
+              <button
+                type="button"
+                onClick={onOpenSpecialRegistration}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#0B7285] px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-[#095C6B] whitespace-nowrap cursor-pointer"
+              >
+                <ExternalLink className="h-4 w-4" />
+                <span>فتح صفحة تسجيل المخدومين</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopySpecialAttendeeLink}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#0B7285]/40 bg-[#EDF8FA] px-3.5 py-2 text-xs font-bold text-[#0B5D6B] transition-colors hover:bg-[#DDF1F5] whitespace-nowrap cursor-pointer"
+              >
+                {specialLinkCopied ? (
+                  <Check className="h-4 w-4 text-emerald-700" />
+                ) : (
+                  <Copy className="h-4 w-4 text-[#0B7285]" />
+                )}
+                <span>
+                  {specialLinkCopied ? 'تم نسخ رابط المخدومين' : 'نسخ رابط تسجيل المخدومين'}
+                </span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"

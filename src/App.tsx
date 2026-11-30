@@ -66,8 +66,14 @@ import { RegistrationView, type SubmitBookingResult } from './components/Registr
 import { ServantRegistrationView } from './components/ServantRegistrationView';
 import { AdminAuthGate } from './components/AdminAuthGate';
 import { AdminPanelView } from './components/AdminPanelView';
-
-type ActiveView = 'public' | 'servants' | 'admin';
+import {
+  isAdminUrl,
+  isServantsUrl,
+  isSpecialAttendeeUrl,
+  resolveActiveView,
+  shouldBypassRegistrationClosed,
+  type ActiveView,
+} from './utils/viewRouting';
 
 function loadInitialRegistrations(): RegistrationRecord[] {
   try {
@@ -95,28 +101,19 @@ function loadInitialWhatsAppConfig(): WhatsAppConfig {
 }
 
 function isAdminUrlPresent(): boolean {
-  const params = new URLSearchParams(window.location.search);
-  return params.get('admin') === 'true' || window.location.hash === '#admin';
+  return isAdminUrl(window.location.search, window.location.hash);
 }
 
 function isServantsUrlPresent(): boolean {
-  const params = new URLSearchParams(window.location.search);
-  const servantsParam = (params.get('servants') || '').toLowerCase();
-  const roleParam = (params.get('role') || '').toLowerCase();
-  const hash = window.location.hash.toLowerCase();
-  return (
-    servantsParam === 'true' ||
-    servantsParam === '1' ||
-    roleParam === 'servants' ||
-    roleParam === 'servant' ||
-    hash === '#servants'
-  );
+  return isServantsUrl(window.location.search, window.location.hash);
+}
+
+function isSpecialAttendeeUrlPresent(): boolean {
+  return isSpecialAttendeeUrl(window.location.search, window.location.hash);
 }
 
 function resolveInitialView(): ActiveView {
-  if (isAdminUrlPresent()) return 'admin';
-  if (isServantsUrlPresent()) return 'servants';
-  return 'public';
+  return resolveActiveView(window.location.search, window.location.hash);
 }
 
 function loadAdminSession(): RecipientKey | null {
@@ -550,7 +547,7 @@ export default function App() {
     if (visitTrackedRef.current) return;
     visitTrackedRef.current = true;
 
-    if (isAdminUrlPresent() || isServantsUrlPresent()) {
+    if (isAdminUrlPresent() || isServantsUrlPresent() || isSpecialAttendeeUrlPresent()) {
       return;
     }
 
@@ -615,7 +612,7 @@ export default function App() {
   useEffect(() => {
     if (!isCloudConnected) return;
 
-    if (activeView === 'public') {
+    if (activeView === 'public' || activeView === 'special') {
       // Initial sync on open: fetch live availability/settings immediately + initial registrations for duplicate check
       void pollPublicAvailability();
       void syncFromSheets(undefined, true, 'list');
@@ -838,7 +835,10 @@ export default function App() {
     () => getCapacityCounts(registrations, capacityLimits),
     [registrations, capacityLimits]
   );
-  const capacities = activeView === 'public' && liveAvailability ? liveAvailability : computedCapacities;
+  const capacities =
+    (activeView === 'public' || activeView === 'special') && liveAvailability
+      ? liveAvailability
+      : computedCapacities;
 
   const handleUpdateTripSettings = useCallback(
     async (nextSettings: TripSettings) => {
@@ -1424,8 +1424,18 @@ export default function App() {
     }
   };
 
+  const openSpecialRegistration = () => {
+    try {
+      window.history.pushState({}, '', `${window.location.pathname}?special=true`);
+    } catch {
+      // ignore
+    }
+    setActiveView('special');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleHeaderBrandOrCtaClick = (scrollToForm: boolean) => {
-    if (activeView === 'servants') {
+    if (activeView === 'servants' || activeView === 'special') {
       scrollToActiveForm(scrollToForm);
       return;
     }
@@ -1480,8 +1490,9 @@ export default function App() {
     onRetryStatus?: RetryStatusCallback
   ): Promise<SubmitBookingResult> => {
     const isServant = Boolean(record.isServant);
+    const bypassClosed = shouldBypassRegistrationClosed(record);
 
-    if (!isServant && tripSettings.registrationClosed) {
+    if (!bypassClosed && tripSettings.registrationClosed) {
       return {
         ok: false,
         registrationClosed: true,
@@ -1520,7 +1531,7 @@ export default function App() {
           onRetryStatus
         );
         if (!res.ok && !res.success) {
-          if (!isServant && res.registrationClosed) {
+          if (!bypassClosed && res.registrationClosed) {
             persistAndApplyTripSettings(
               {
                 ...tripSettings,
@@ -1985,7 +1996,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 sm:px-6">
-        {activeView === 'public' ? (
+        {activeView === 'public' || activeView === 'special' ? (
           <RegistrationView
             registrations={registrations}
             capacities={capacities}
@@ -1993,8 +2004,11 @@ export default function App() {
             availabilityVisibility={tripSettings.availabilityVisibility}
             manualUnavailable={tripSettings.manualUnavailable}
             registrationClosed={tripSettings.registrationClosed}
+            specialLinkMode={activeView === 'special'}
             onSubmittingChange={handlePublicSubmittingChange}
-            onRegistrationClosedDetected={handleRegistrationClosedDetected}
+            onRegistrationClosedDetected={
+              activeView === 'public' ? handleRegistrationClosedDetected : undefined
+            }
             onAddRegistration={handleAddRegistration}
           />
         ) : activeView === 'servants' ? (
@@ -2046,6 +2060,7 @@ export default function App() {
             onDeleteMember={handleDeleteMember}
             onDeleteRegistration={handleDeleteRegistration}
             onGoToRegister={() => goToPublic(true)}
+            onOpenSpecialRegistration={openSpecialRegistration}
             onLogout={handleOrganizerLogout}
           />
         ) : (

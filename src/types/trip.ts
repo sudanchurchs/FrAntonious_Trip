@@ -22,6 +22,7 @@ export interface RegistrationRecord {
   seqNo?: number;
   isTest?: boolean;
   isServant?: boolean;
+  isSpecialLink?: boolean;
   isGroup: boolean;
   members: MemberRecord[];
   bus?: BusKey;

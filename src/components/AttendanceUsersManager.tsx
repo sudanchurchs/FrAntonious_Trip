@@ -1,9 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  Bus,
   Check,
+  Home,
   KeyRound,
   Pencil,
+  Phone,
+  PhoneOff,
   Shield,
   Trash2,
   UserPlus,
@@ -12,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AttendanceScope, AttendanceUser } from '../types/trip';
 import {
+  getAttendancePhasesLabel,
   getAttendanceScopeLabel,
   validateNewAttendanceUserInput,
 } from '../utils/attendance';
@@ -23,12 +28,18 @@ interface AttendanceUsersManagerProps {
     newUsername: string;
     newPassword: string;
     scope: AttendanceScope;
+    canViewPhones: boolean;
+    canTakeGoing: boolean;
+    canTakeReturning: boolean;
   }) => Promise<string | null>;
   onUpdateUser: (input: {
     userId: string;
     displayName?: string;
     newPassword?: string;
     scope?: AttendanceScope;
+    canViewPhones?: boolean;
+    canTakeGoing?: boolean;
+    canTakeReturning?: boolean;
     active?: boolean;
   }) => Promise<string | null>;
   onDeleteUser: (userId: string) => Promise<string | null>;
@@ -50,6 +61,10 @@ export function AttendanceUsersManager({
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [scope, setScope] = useState<AttendanceScope>('bus1');
+  const [canTakeGoing, setCanTakeGoing] = useState(true);
+  const [canTakeReturning, setCanTakeReturning] = useState(true);
+  const [canViewPhones, setCanViewPhones] = useState(false);
+
   const [isAdding, setIsAdding] = useState(false);
   const [formError, setFormError] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -58,6 +73,9 @@ export function AttendanceUsersManager({
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editScope, setEditScope] = useState<AttendanceScope>('all');
   const [editPassword, setEditPassword] = useState('');
+  const [editCanTakeGoing, setEditCanTakeGoing] = useState(true);
+  const [editCanTakeReturning, setEditCanTakeReturning] = useState(true);
+  const [editCanViewPhones, setEditCanViewPhones] = useState(false);
   const [editActive, setEditActive] = useState(true);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
@@ -81,6 +99,8 @@ export function AttendanceUsersManager({
       newUsername,
       newPassword,
       scope,
+      canTakeGoing,
+      canTakeReturning,
     });
     if (validationError) {
       setFormError(validationError);
@@ -94,6 +114,9 @@ export function AttendanceUsersManager({
         newUsername: newUsername.trim().toLowerCase(),
         newPassword: newPassword.trim(),
         scope,
+        canViewPhones,
+        canTakeGoing,
+        canTakeReturning,
       });
       if (err) {
         setFormError(err);
@@ -102,7 +125,10 @@ export function AttendanceUsersManager({
         setNewUsername('');
         setNewPassword('');
         setScope('bus1');
-        showTempFeedback('تمت إضافة مسؤول الحضور بنجاح.');
+        setCanTakeGoing(true);
+        setCanTakeReturning(true);
+        setCanViewPhones(false);
+        showTempFeedback('تمت إضافة مسؤول الحضور بصلاحياته المحددة بنجاح.');
       }
     } finally {
       setIsAdding(false);
@@ -115,6 +141,9 @@ export function AttendanceUsersManager({
     setEditDisplayName(user.displayName);
     setEditScope(user.scope);
     setEditPassword('');
+    setEditCanTakeGoing(user.role === 'super_admin' ? true : user.canTakeGoing);
+    setEditCanTakeReturning(user.role === 'super_admin' ? true : user.canTakeReturning);
+    setEditCanViewPhones(user.role === 'super_admin' ? true : user.canViewPhones);
     setEditActive(user.active !== false);
   };
 
@@ -130,6 +159,10 @@ export function AttendanceUsersManager({
       setFormError('كلمة المرور الجديدة يجب أن تكون 4 أحرف أو أرقام على الأقل.');
       return;
     }
+    if (user.role !== 'super_admin' && !editCanTakeGoing && !editCanTakeReturning) {
+      setFormError('يجب تفعيل صلاحية حضور الذهاب أو العودة على الأقل.');
+      return;
+    }
 
     setIsSavingEdit(true);
     try {
@@ -138,6 +171,9 @@ export function AttendanceUsersManager({
         displayName: trimmedName,
         newPassword: trimmedPass || undefined,
         scope: user.role === 'super_admin' ? 'all' : editScope,
+        canViewPhones: user.role === 'super_admin' ? true : editCanViewPhones,
+        canTakeGoing: user.role === 'super_admin' ? true : editCanTakeGoing,
+        canTakeReturning: user.role === 'super_admin' ? true : editCanTakeReturning,
         active: user.role === 'super_admin' ? true : editActive,
       });
       if (err) {
@@ -183,87 +219,163 @@ export function AttendanceUsersManager({
               إضافة مسؤول حضور جديد
             </h2>
             <p className="text-xs text-[#6B6155]">
-              أنشئ حساباً لمساعدي الباصات وحدد نطاق الصلاحية بدقة (الباص الأول، الباص الثاني، أو عام).
+              حدّد نطاق الباص وصلاحيات الذهاب والعودة وإظهار أرقام الهواتف والواتساب بشكل مستقل لكل خادم.
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleAddSubmit} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <label
-              htmlFor="newAttDisplayName"
-              className="mb-1.5 block text-xs font-bold text-[#1E1A16]"
-            >
-              الاسم
-            </label>
-            <input
-              id="newAttDisplayName"
-              type="text"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="مثال: مينا جرجس"
-              className="w-full rounded-lg border border-[#D4CBBF] bg-white px-3 py-2.5 text-sm text-[#1E1A16] focus:border-[#0B7285] focus:outline-none"
-            />
+        <form onSubmit={handleAddSubmit} className="mt-5 space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label
+                htmlFor="newAttDisplayName"
+                className="mb-1.5 block text-xs font-bold text-[#1E1A16]"
+              >
+                الاسم
+              </label>
+              <input
+                id="newAttDisplayName"
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="مثال: مينا جرجس"
+                className="w-full rounded-lg border border-[#D4CBBF] bg-white px-3 py-2.5 text-sm text-[#1E1A16] focus:border-[#0B7285] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="newAttUsername"
+                className="mb-1.5 block text-xs font-bold text-[#1E1A16]"
+              >
+                اسم المستخدم (Username)
+              </label>
+              <input
+                id="newAttUsername"
+                type="text"
+                dir="ltr"
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                placeholder="mina_bus1"
+                className="w-full rounded-lg border border-[#D4CBBF] bg-white px-3 py-2.5 text-left font-mono-num text-sm text-[#1E1A16] focus:border-[#0B7285] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="newAttPassword"
+                className="mb-1.5 block text-xs font-bold text-[#1E1A16]"
+              >
+                كلمة المرور
+              </label>
+              <input
+                id="newAttPassword"
+                type="password"
+                dir="ltr"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-[#D4CBBF] bg-white px-3 py-2.5 text-left text-sm text-[#1E1A16] focus:border-[#0B7285] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="newAttScope"
+                className="mb-1.5 block text-xs font-bold text-[#1E1A16]"
+              >
+                نطاق الباصات
+              </label>
+              <select
+                id="newAttScope"
+                value={scope}
+                onChange={(e) => setScope(e.target.value as AttendanceScope)}
+                className="w-full rounded-lg border border-[#D4CBBF] bg-white px-3 py-2.5 text-sm font-semibold text-[#1E1A16] focus:border-[#0B7285] focus:outline-none"
+              >
+                {SCOPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="newAttUsername"
-              className="mb-1.5 block text-xs font-bold text-[#1E1A16]"
-            >
-              اسم المستخدم (Username)
-            </label>
-            <input
-              id="newAttUsername"
-              type="text"
-              dir="ltr"
-              value={newUsername}
-              onChange={(e) => setNewUsername(e.target.value)}
-              placeholder="mina_bus1"
-              className="w-full rounded-lg border border-[#D4CBBF] bg-white px-3 py-2.5 text-left font-mono-num text-sm text-[#1E1A16] focus:border-[#0B7285] focus:outline-none"
-            />
+          {/* Granular Permissions Box */}
+          <div className="rounded-xl border border-[#E4DDD2] bg-[#FAF8F4] p-4">
+            <p className="text-xs font-extrabold text-[#1E1A16]">
+              صلاحيات المراحل وأرقام الهواتف
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label
+                htmlFor="newAttCanGoing"
+                className="flex items-start gap-2.5 rounded-lg border border-[#E4DDD2] bg-white p-3 cursor-pointer hover:border-[#0B7285]"
+              >
+                <input
+                  id="newAttCanGoing"
+                  type="checkbox"
+                  checked={canTakeGoing}
+                  onChange={(e) => setCanTakeGoing(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[#D4CBBF] accent-[#0B7285]"
+                />
+                <span className="text-xs">
+                  <span className="flex items-center gap-1 font-bold text-[#1E1A16]">
+                    <Bus className="h-3.5 w-3.5 text-[#0B7285]" />
+                    <span>حضور الذهاب (المشية)</span>
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#6B6155]">
+                    السماح بتسجيل حضور مرحلة الذهاب
+                  </span>
+                </span>
+              </label>
+
+              <label
+                htmlFor="newAttCanReturning"
+                className="flex items-start gap-2.5 rounded-lg border border-[#E4DDD2] bg-white p-3 cursor-pointer hover:border-[#9A5B25]"
+              >
+                <input
+                  id="newAttCanReturning"
+                  type="checkbox"
+                  checked={canTakeReturning}
+                  onChange={(e) => setCanTakeReturning(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[#D4CBBF] accent-[#9A5B25]"
+                />
+                <span className="text-xs">
+                  <span className="flex items-center gap-1 font-bold text-[#1E1A16]">
+                    <Home className="h-3.5 w-3.5 text-[#9A5B25]" />
+                    <span>حضور العودة (الرجعة)</span>
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#6B6155]">
+                    السماح بتسجيل حضور مرحلة العودة
+                  </span>
+                </span>
+              </label>
+
+              <label
+                htmlFor="newAttCanViewPhones"
+                className="flex items-start gap-2.5 rounded-lg border border-[#E4DDD2] bg-white p-3 cursor-pointer hover:border-emerald-600"
+              >
+                <input
+                  id="newAttCanViewPhones"
+                  type="checkbox"
+                  checked={canViewPhones}
+                  onChange={(e) => setCanViewPhones(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[#D4CBBF] accent-emerald-600"
+                />
+                <span className="text-xs">
+                  <span className="flex items-center gap-1 font-bold text-[#1E1A16]">
+                    <Phone className="h-3.5 w-3.5 text-emerald-700" />
+                    <span>إظهار أرقام الهواتف وواتساب</span>
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#6B6155]">
+                    إظهار الرقم وأزرار الاتصال والواتساب
+                  </span>
+                </span>
+              </label>
+            </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="newAttPassword"
-              className="mb-1.5 block text-xs font-bold text-[#1E1A16]"
-            >
-              كلمة المرور
-            </label>
-            <input
-              id="newAttPassword"
-              type="password"
-              dir="ltr"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-lg border border-[#D4CBBF] bg-white px-3 py-2.5 text-left text-sm text-[#1E1A16] focus:border-[#0B7285] focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="newAttScope"
-              className="mb-1.5 block text-xs font-bold text-[#1E1A16]"
-            >
-              نطاق الصلاحية
-            </label>
-            <select
-              id="newAttScope"
-              value={scope}
-              onChange={(e) => setScope(e.target.value as AttendanceScope)}
-              className="w-full rounded-lg border border-[#D4CBBF] bg-white px-3 py-2.5 text-sm font-semibold text-[#1E1A16] focus:border-[#0B7285] focus:outline-none"
-            >
-              {SCOPE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="min-h-[20px]">
               {formError && (
                 <p role="alert" className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700">
@@ -303,7 +415,7 @@ export function AttendanceUsersManager({
                 مسؤولو الحضور الحاليون ({users.length})
               </h2>
               <p className="text-xs text-[#6B6155]">
-                يمكنك تعديل نطاق الباص أو تغيير كلمة المرور أو تعطيل وحذف أي مساعد فوراً.
+                يمكنك تعديل الباص وصلاحيات الذهاب والعودة والهواتف أو تعطيل وحذف أي مساعد في أي وقت.
               </p>
             </div>
           </div>
@@ -317,7 +429,7 @@ export function AttendanceUsersManager({
             return (
               <div key={u.id} className="py-4 first:pt-2 last:pb-1">
                 {isEditing ? (
-                  <div className="rounded-lg border border-[#0B7285]/30 bg-[#F7FCFD] p-4 space-y-3">
+                  <div className="rounded-lg border border-[#0B7285]/30 bg-[#F7FCFD] p-4 space-y-4">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                       <div>
                         <label
@@ -359,7 +471,7 @@ export function AttendanceUsersManager({
                             htmlFor={`edit-scope-${u.id}`}
                             className="mb-1 block text-xs font-bold text-[#1E1A16]"
                           >
-                            نطاق الصلاحية
+                            نطاق الباصات
                           </label>
                           <select
                             id={`edit-scope-${u.id}`}
@@ -391,6 +503,40 @@ export function AttendanceUsersManager({
                       )}
                     </div>
 
+                    {!isSuper && (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 rounded-lg border border-[#D4CBBF]/70 bg-white p-3">
+                        <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1E1A16] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editCanTakeGoing}
+                            onChange={(e) => setEditCanTakeGoing(e.target.checked)}
+                            className="h-4 w-4 rounded border-[#D4CBBF] accent-[#0B7285]"
+                          />
+                          <span>حضور الذهاب (المشية)</span>
+                        </label>
+
+                        <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1E1A16] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editCanTakeReturning}
+                            onChange={(e) => setEditCanTakeReturning(e.target.checked)}
+                            className="h-4 w-4 rounded border-[#D4CBBF] accent-[#9A5B25]"
+                          />
+                          <span>حضور العودة (الرجعة)</span>
+                        </label>
+
+                        <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1E1A16] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editCanViewPhones}
+                            onChange={(e) => setEditCanViewPhones(e.target.checked)}
+                            className="h-4 w-4 rounded border-[#D4CBBF] accent-emerald-600"
+                          />
+                          <span>إظهار الهواتف وواتساب</span>
+                        </label>
+                      </div>
+                    )}
+
                     <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"
@@ -413,7 +559,7 @@ export function AttendanceUsersManager({
                   </div>
                 ) : (
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-display text-sm font-extrabold text-[#1E1A16]">
                           {u.displayName}
@@ -430,9 +576,25 @@ export function AttendanceUsersManager({
                             <span>تحكم كامل (سوبر أدمن)</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center rounded-md border border-[#0B7285]/30 bg-[#EDF8FA] px-2 py-0.5 text-[11px] font-bold text-[#0B5D6B]">
-                            {getAttendanceScopeLabel(u.scope)}
-                          </span>
+                          <>
+                            <span className="inline-flex items-center rounded-md border border-[#0B7285]/30 bg-[#EDF8FA] px-2 py-0.5 text-[11px] font-bold text-[#0B5D6B]">
+                              {getAttendanceScopeLabel(u.scope)}
+                            </span>
+                            <span className="inline-flex items-center rounded-md border border-[#9A5B25]/30 bg-[#FAF4EC] px-2 py-0.5 text-[11px] font-bold text-[#7C4518]">
+                              {getAttendancePhasesLabel(u)}
+                            </span>
+                            {u.canViewPhones ? (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                                <Phone className="h-3 w-3" />
+                                <span>هاتف + واتساب</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-[#E4DDD2] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-semibold text-[#7A6F63]">
+                                <PhoneOff className="h-3 w-3" />
+                                <span>بدون هواتف</span>
+                              </span>
+                            )}
+                          </>
                         )}
                         {!u.active && (
                           <span className="rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-700">
@@ -459,7 +621,7 @@ export function AttendanceUsersManager({
                         ) : (
                           <Pencil className="h-3.5 w-3.5 text-[#0B7285]" />
                         )}
-                        <span>{isSuper ? 'تغيير كلمة المرور' : 'تعديل الصلاحية'}</span>
+                        <span>{isSuper ? 'تغيير كلمة المرور' : 'تعديل الصلاحيات'}</span>
                       </button>
 
                       {!isSuper && (

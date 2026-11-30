@@ -1,6 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeftRight,
   Bus,
   Check,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   Copy,
   Home,
   LogOut,
+  MessageCircle,
   Phone,
   RefreshCw,
   Search,
@@ -26,6 +28,7 @@ import {
   type AttendanceSession,
   type AttendanceSummary,
   type AttendanceUser,
+  type BusKey,
   type RegistrationRecord,
 } from '../types/trip';
 import { isValidGoogleScriptUrl } from '../config/sheets';
@@ -42,12 +45,23 @@ import {
 import {
   applyOptimisticAttendanceToggle,
   buildLocalAttendanceMembers,
+  buildWhatsAppContactUrl,
   canUserAccessBusFilter,
+  canUserAccessMember,
   canUserManageAttendanceUsers,
+  canUserTakePhase,
+  canUserViewPhones,
   computeAttendanceSummary,
   filterAttendanceMembers,
+  formatPhoneForTel,
+  getAllowedPhasesForUser,
+  getAttendancePhasesLabel,
   getAttendanceRoleBadgeLabel,
+  getCrossBusAttendanceInfo,
+  getDefaultPhaseForUser,
+  getOtherBusKey,
   hashLocalPassword,
+  isOtherBusPassenger,
   loadLocalAttendanceMarks,
   loadLocalAttendanceUsers,
   saveLocalAttendanceMarks,
@@ -81,6 +95,7 @@ export function AttendanceView({
   const deferredSearch = useDeferredValue(searchQuery);
   const [statusFilter, setStatusFilter] = useState<AttendanceStatusFilter>('all');
   const [busFilter, setBusFilter] = useState<AttendanceBusFilter>('all');
+  const [showOtherBusPanel, setShowOtherBusPanel] = useState(false);
 
   const [cloudMembers, setCloudMembers] = useState<AttendanceMember[]>([]);
   const [attendanceUsers, setAttendanceUsers] = useState<AttendanceUser[]>([]);
@@ -105,6 +120,14 @@ export function AttendanceView({
       now.getSeconds()
     ).padStart(2, '0')}`;
   };
+
+  // Keep active phase aligned if Super Admin updates the logged-in helper's permissions live
+  useEffect(() => {
+    if (!session) return;
+    if (!canUserTakePhase(session.user, phase)) {
+      setPhase(getDefaultPhaseForUser(session.user));
+    }
+  }, [session, phase]);
 
   // Sync local attendance marks across tabs in local mode
   useEffect(() => {
@@ -175,7 +198,7 @@ export function AttendanceView({
     [googleScriptUrl, isCloudConnected]
   );
 
-  // Automatic 5-second live polling in Cloud mode (ensures new registrations & sibling helper check-ins appear live)
+  // Automatic 5-second live polling in Cloud mode (ensures new registrations & cross-bus check-ins appear live)
   useEffect(() => {
     if (!session || !isCloudConnected) return;
     const token = session.authToken;
@@ -204,34 +227,82 @@ export function AttendanceView({
     };
   }, [session, isCloudConnected, fetchCloudAttendance]);
 
-  // Effective live members list:
-  // - Cloud mode: server-authoritative members (polled every 5s + updated on every toggle)
-  // - Local mode: computed directly from live `registrations` + `localMarks` (updates instantaneously!)
-  const members = useMemo<AttendanceMember[]>(() => {
+  // All accessible members (for bus-scoped helpers, includes both buses to support cross-bus check-in)
+  const allMembers = useMemo<AttendanceMember[]>(() => {
     if (!session) return [];
     if (isCloudConnected) return cloudMembers;
     return buildLocalAttendanceMembers(registrations, localMarks, session.user);
   }, [session, isCloudConnected, cloudMembers, registrations, localMarks]);
 
-  const summary = useMemo<AttendanceSummary>(() => computeAttendanceSummary(members), [members]);
+  // Primary manifest members (strictly the user's own scope)
+  const primaryMembers = useMemo<AttendanceMember[]>(() => {
+    if (!session) return [];
+    return allMembers.filter((m) => canUserAccessMember(session.user, m));
+  }, [allMembers, session]);
+
+  const summary = useMemo<AttendanceSummary>(
+    () => computeAttendanceSummary(primaryMembers),
+    [primaryMembers]
+  );
 
   const allowBusFilter = canUserAccessBusFilter(session?.user);
   const isSuperAdmin = canUserManageAttendanceUsers(session?.user);
+  const showPhones = canUserViewPhones(session?.user);
+  const allowedPhases = useMemo(() => getAllowedPhasesForUser(session?.user), [session?.user]);
+  const isBusScopedHelper = Boolean(
+    session &&
+      session.user.role === 'helper' &&
+      (session.user.scope === 'bus1' || session.user.scope === 'bus2')
+  );
+  const helperBus: BusKey | null = isBusScopedHelper ? (session!.user.scope as BusKey) : null;
+  const otherBus: BusKey | null = session ? getOtherBusKey(session.user.scope) : null;
 
   const filteredMembers = useMemo(() => {
     if (!session) return [];
-    return filterAttendanceMembers(members, {
+    return filterAttendanceMembers(allMembers, {
       user: session.user,
       phase,
       searchQuery: deferredSearch,
       statusFilter,
       busFilter,
+      mode: 'primary',
     });
-  }, [members, session, phase, deferredSearch, statusFilter, busFilter]);
+  }, [allMembers, session, phase, deferredSearch, statusFilter, busFilter]);
+
+  // Other-bus members matching search OR shown when the bus-scoped helper opens the cross-bus panel
+  const otherBusMembers = useMemo(() => {
+    if (!session || !isBusScopedHelper) return [];
+    return filterAttendanceMembers(allMembers, {
+      user: session.user,
+      phase,
+      searchQuery: deferredSearch,
+      statusFilter: 'all',
+      busFilter: 'all',
+      mode: 'other_bus',
+    });
+  }, [allMembers, session, isBusScopedHelper, phase, deferredSearch]);
+
+  // Other-bus passengers who physically boarded THIS helper's bus in the active phase
+  const crossBusBoardedHere = useMemo(() => {
+    if (!session || !helperBus) return [];
+    return allMembers.filter((m) => {
+      if (!isOtherBusPassenger(session.user, m)) return false;
+      const info = getCrossBusAttendanceInfo(m, phase);
+      return info.isPresent && info.recordedBus === helperBus;
+    });
+  }, [allMembers, session, helperBus, phase]);
+
+  // Own-bus passengers who were checked in on the OTHER bus in the active phase
+  const crossBusOutCount = useMemo(() => {
+    if (!session || !otherBus) return 0;
+    return primaryMembers.filter((m) => {
+      const info = getCrossBusAttendanceInfo(m, phase);
+      return info.isCrossBus && info.recordedBus === otherBus;
+    }).length;
+  }, [primaryMembers, session, otherBus, phase]);
 
   const colorMap = useMemo(() => {
-    const map = new Map(COLOR_GROUP_LIST.map((item) => [item.key, item]));
-    return map;
+    return new Map(COLOR_GROUP_LIST.map((item) => [item.key, item]));
   }, []);
 
   const handleLogin = async (username: string, password: string): Promise<string | null> => {
@@ -253,10 +324,11 @@ export function AttendanceView({
       };
       setSession(nextSession);
       setActiveTab('attendance');
-      setPhase('going');
+      setPhase(getDefaultPhaseForUser(loginRes.user));
       setBusFilter('all');
       setStatusFilter('all');
       setSearchQuery('');
+      setShowOtherBusPanel(false);
       await fetchCloudAttendance(loginRes.authToken, false);
       return null;
     }
@@ -285,10 +357,11 @@ export function AttendanceView({
       setAttendanceUsers([]);
     }
     setActiveTab('attendance');
-    setPhase('going');
+    setPhase(getDefaultPhaseForUser(publicUser));
     setBusFilter('all');
     setStatusFilter('all');
     setSearchQuery('');
+    setShowOtherBusPanel(false);
     setLastSyncedAt(formatTimeNow());
     return null;
   };
@@ -300,16 +373,32 @@ export function AttendanceView({
     setAttendanceUsers([]);
     setActiveTab('attendance');
     setPhase('going');
+    setShowOtherBusPanel(false);
     setNoticeError('');
     if (isCloudConnected && token) {
       void attendanceLogoutInSheets(googleScriptUrl, token).catch(() => {});
     }
   };
 
-  const handleToggleAttendance = async (member: AttendanceMember) => {
+  const handleToggleAttendance = async (
+    member: AttendanceMember,
+    boardedBusOverride?: BusKey
+  ) => {
     if (!session) return;
+    if (!canUserTakePhase(session.user, phase)) {
+      setNoticeError(
+        phase === 'going'
+          ? 'ليس لديك صلاحية تسجيل حضور مرحلة الذهاب (المشية).'
+          : 'ليس لديك صلاحية تسجيل حضور مرحلة العودة (الرجعة).'
+      );
+      return;
+    }
+
     const currentVal = phase === 'going' ? member.going : member.returning;
     const nextPresent = !currentVal;
+    const effectiveBoardedBus: BusKey | undefined = nextPresent
+      ? boardedBusOverride ?? helperBus ?? (member.bus || undefined)
+      : undefined;
     const toggleKey = `${member.memberId}_${phase}`;
 
     setNoticeError('');
@@ -321,8 +410,16 @@ export function AttendanceView({
           ...prev,
           [member.memberId]:
             phase === 'going'
-              ? { ...existing, going: nextPresent }
-              : { ...existing, returning: nextPresent },
+              ? {
+                  ...existing,
+                  going: nextPresent,
+                  goingBus: nextPresent ? effectiveBoardedBus ?? member.bus : '',
+                }
+              : {
+                  ...existing,
+                  returning: nextPresent,
+                  returnBus: nextPresent ? effectiveBoardedBus ?? member.bus : '',
+                },
         };
         saveLocalAttendanceMarks(updated);
         return updated;
@@ -337,7 +434,8 @@ export function AttendanceView({
       cloudMembers,
       member.memberId,
       phase,
-      nextPresent
+      nextPresent,
+      effectiveBoardedBus
     );
     setCloudMembers(optimistic.members);
     setTogglingIds((prev) => ({ ...prev, [toggleKey]: true }));
@@ -349,7 +447,8 @@ export function AttendanceView({
         session.authToken,
         member.memberId,
         phase,
-        nextPresent
+        nextPresent,
+        effectiveBoardedBus
       );
       if (!res.ok) {
         if (res.unauthorized) {
@@ -386,6 +485,9 @@ export function AttendanceView({
     newUsername: string;
     newPassword: string;
     scope: AttendanceScope;
+    canViewPhones: boolean;
+    canTakeGoing: boolean;
+    canTakeReturning: boolean;
   }): Promise<string | null> => {
     if (!session || session.user.role !== 'super_admin') {
       return 'هذه الصلاحية مخصصة لميخائيل إدور فقط.';
@@ -422,6 +524,9 @@ export function AttendanceView({
       passwordHash,
       role: 'helper',
       scope: input.scope,
+      canViewPhones: Boolean(input.canViewPhones),
+      canTakeGoing: Boolean(input.canTakeGoing),
+      canTakeReturning: Boolean(input.canTakeReturning),
       active: true,
       createdAt,
     });
@@ -435,6 +540,9 @@ export function AttendanceView({
     displayName?: string;
     newPassword?: string;
     scope?: AttendanceScope;
+    canViewPhones?: boolean;
+    canTakeGoing?: boolean;
+    canTakeReturning?: boolean;
     active?: boolean;
   }): Promise<string | null> => {
     if (!session || session.user.role !== 'super_admin') {
@@ -461,11 +569,20 @@ export function AttendanceView({
         if (input.newPassword) {
           users[i].passwordHash = await hashLocalPassword(input.newPassword);
         }
-        if (users[i].role !== 'super_admin' && input.scope) {
-          users[i].scope = input.scope;
-        }
-        if (users[i].role !== 'super_admin' && typeof input.active === 'boolean') {
-          users[i].active = input.active;
+        if (users[i].role !== 'super_admin') {
+          if (input.scope) users[i].scope = input.scope;
+          if (typeof input.canViewPhones === 'boolean') {
+            users[i].canViewPhones = input.canViewPhones;
+          }
+          if (typeof input.canTakeGoing === 'boolean') {
+            users[i].canTakeGoing = input.canTakeGoing;
+          }
+          if (typeof input.canTakeReturning === 'boolean') {
+            users[i].canTakeReturning = input.canTakeReturning;
+          }
+          if (typeof input.active === 'boolean') {
+            users[i].active = input.active;
+          }
         }
         found = true;
         break;
@@ -532,6 +649,155 @@ export function AttendanceView({
   const attendancePct =
     summary.total > 0 ? Math.round((activePresentCount / summary.total) * 100) : 0;
 
+  const renderMemberCard = (member: AttendanceMember, isOtherBusContext = false) => {
+    const crossInfo = getCrossBusAttendanceInfo(member, phase);
+    const isPresent = crossInfo.isPresent;
+    const toggleKey = `${member.memberId}_${phase}`;
+    const isBusy = Boolean(togglingIds[toggleKey]);
+    const colorInfo = member.colorGroup ? colorMap.get(member.colorGroup) : undefined;
+    const telHref = showPhones && member.phone ? formatPhoneForTel(member.phone) : null;
+    const waHref = showPhones && member.phone ? buildWhatsAppContactUrl(member.phone) : null;
+    const canToggleCurrentPhase = canUserTakePhase(session.user, phase);
+
+    const boardedHereInOtherContext = Boolean(
+      isOtherBusContext && isPresent && helperBus && crossInfo.recordedBus === helperBus
+    );
+
+    return (
+      <div
+        key={`${isOtherBusContext ? 'other_' : ''}${member.memberId}`}
+        data-testid={`attendance-card-${member.memberId}`}
+        className={`flex items-center justify-between gap-3 rounded-xl border p-4 transition-all ${
+          isPresent
+            ? 'border-emerald-400 bg-emerald-50/80 shadow-xs'
+            : 'border-[#E4DDD2] bg-white hover:border-[#C9BEB0]'
+        }`}
+      >
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-display text-base font-extrabold text-[#1E1A16] break-words">
+              {member.name}
+            </h3>
+            {member.isServant && (
+              <span className="rounded-md border border-[#9A5B25]/30 bg-[#FAF4EC] px-2 py-0.5 text-[11px] font-bold text-[#7C4518]">
+                خادم
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+            {member.bus && (
+              <span className="rounded-md border border-[#D4CBBF] bg-[#FAF8F4] px-2 py-0.5 text-[#1E1A16]">
+                {LABELS.buses[member.bus]}
+              </span>
+            )}
+
+            {colorInfo && (
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 ${colorInfo.badgeClass}`}
+              >
+                <span className={`h-2 w-2 rounded-full ${colorInfo.swatchClass}`} />
+                <span>{colorInfo.label}</span>
+              </span>
+            )}
+
+            <span
+              className={`rounded-md border px-2 py-0.5 ${
+                member.paid
+                  ? 'border-emerald-200 bg-emerald-100/80 text-emerald-800'
+                  : 'border-amber-200 bg-amber-100/80 text-amber-900'
+              }`}
+            >
+              {member.paid ? 'مدفوع' : 'لم يدفع'}
+            </span>
+          </div>
+
+          {/* Cross-Bus Attendance Notice Badge */}
+          {crossInfo.isCrossBus && (
+            <div
+              data-testid={`cross-bus-badge-${member.memberId}`}
+              className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-extrabold text-amber-900"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+              <span>
+                {boardedHereInOtherContext && helperBus
+                  ? `مسجل في ${member.bus ? LABELS.buses[member.bus] : ''} — حاضر في ${LABELS.buses[helperBus]}`
+                  : crossInfo.crossBusLabel}
+              </span>
+            </div>
+          )}
+
+          {/* Phone & WhatsApp Contact Actions (Strictly permission-gated) */}
+          {showPhones && member.phone && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <span
+                dir="ltr"
+                className="font-mono-num text-xs font-semibold text-[#5C5349]"
+              >
+                {member.phone}
+              </span>
+
+              {telHref && (
+                <a
+                  href={telHref}
+                  aria-label={`اتصال هاتفي بـ ${member.name}`}
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[#0B7285]/35 bg-[#EDF8FA] px-2.5 py-1 text-[11px] font-bold text-[#0B5D6B] transition-colors hover:bg-[#DDF1F5]"
+                >
+                  <Phone className="h-3.5 w-3.5" />
+                  <span>اتصال</span>
+                </a>
+              )}
+
+              {waHref && (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`تواصل واتساب مع ${member.name}`}
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white transition-colors hover:bg-emerald-700"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  <span>واتساب</span>
+                </a>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Large Touch-Friendly Attendance Toggle Checkbox */}
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={isPresent}
+          aria-label={`${isPresent ? 'إلغاء حضور' : 'تسجيل حضور'} ${member.name} في ${
+            phase === 'going' ? 'الذهاب' : 'العودة'
+          }${isOtherBusContext && helperBus ? ` (${LABELS.buses[helperBus]})` : ''}`}
+          disabled={isBusy || !canToggleCurrentPhase}
+          onClick={() =>
+            void handleToggleAttendance(
+              member,
+              isOtherBusContext && helperBus ? helperBus : undefined
+            )
+          }
+          className={`flex h-14 min-w-[58px] shrink-0 flex-col items-center justify-center rounded-xl border-2 px-2 transition-all cursor-pointer disabled:opacity-50 ${
+            isPresent
+              ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm hover:bg-emerald-700'
+              : 'border-[#C9BEB0] bg-[#FAF8F4] text-[#7A6F63] hover:border-[#0B7285] hover:bg-[#EDF8FA]'
+          }`}
+        >
+          <Check
+            className={`h-6 w-6 transition-transform ${
+              isPresent ? 'scale-100 stroke-[3]' : 'scale-75 opacity-30'
+            }`}
+          />
+          <span className="text-[10px] font-extrabold leading-none">
+            {isPresent ? 'حاضر' : isOtherBusContext ? 'تحضير هنا' : 'تحضير'}
+          </span>
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6 pb-16 pt-6 md:pt-8">
       {/* Top Identity & Actions Bar */}
@@ -545,6 +811,11 @@ export function AttendanceView({
             <span className="rounded-md border border-[#E4DDD2] bg-white px-2.5 py-1 text-xs font-semibold text-[#5C5349]">
               {getAttendanceRoleBadgeLabel(session.user)}
             </span>
+            {!isSuperAdmin && (
+              <span className="rounded-md border border-[#9A5B25]/30 bg-[#FAF4EC] px-2.5 py-1 text-xs font-bold text-[#7C4518]">
+                {getAttendancePhasesLabel(session.user)}
+              </span>
+            )}
           </div>
           <h1 className="mt-2 font-display text-2xl font-extrabold text-[#1E1A16] sm:text-3xl">
             نظام حضور الباصات — الذهاب والعودة
@@ -671,61 +942,69 @@ export function AttendanceView({
         />
       ) : (
         <div className="space-y-6">
-          {/* Phase Switcher: Going vs Returning */}
+          {/* Phase Switcher: renders ONLY phases granted to this user */}
           <div
             role="radiogroup"
             aria-label="مرحلة التحضير"
-            className="grid grid-cols-2 gap-3 rounded-xl border border-[#E4DDD2] bg-white p-2"
+            className={`grid gap-3 rounded-xl border border-[#E4DDD2] bg-white p-2 ${
+              allowedPhases.length > 1 ? 'grid-cols-2' : 'grid-cols-1'
+            }`}
           >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={phase === 'going'}
-              onClick={() => setPhase('going')}
-              className={`flex min-h-[52px] items-center justify-center gap-2.5 rounded-lg px-4 py-3 text-sm font-extrabold transition-all cursor-pointer ${
-                phase === 'going'
-                  ? 'bg-[#0B7285] text-white shadow-xs'
-                  : 'bg-transparent text-[#5C5349] hover:bg-[#F5F1E9]'
-              }`}
-            >
-              <Bus className="h-5 w-5 shrink-0" />
-              <span>الذهاب (المشية)</span>
-              <span
-                className={`rounded-md px-2 py-0.5 font-mono-num text-xs font-bold tabular-nums ${
-                  phase === 'going' ? 'bg-white/20 text-white' : 'bg-[#EFEAE1] text-[#1E1A16]'
+            {allowedPhases.includes('going') && (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={phase === 'going'}
+                onClick={() => setPhase('going')}
+                className={`flex min-h-[52px] items-center justify-center gap-2.5 rounded-lg px-4 py-3 text-sm font-extrabold transition-all cursor-pointer ${
+                  phase === 'going'
+                    ? 'bg-[#0B7285] text-white shadow-xs'
+                    : 'bg-transparent text-[#5C5349] hover:bg-[#F5F1E9]'
                 }`}
               >
-                {summary.goingPresent}/{summary.total}
-              </span>
-            </button>
+                <Bus className="h-5 w-5 shrink-0" />
+                <span>الذهاب (المشية)</span>
+                <span
+                  className={`rounded-md px-2 py-0.5 font-mono-num text-xs font-bold tabular-nums ${
+                    phase === 'going' ? 'bg-white/20 text-white' : 'bg-[#EFEAE1] text-[#1E1A16]'
+                  }`}
+                >
+                  {summary.goingPresent}/{summary.total}
+                </span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              role="radio"
-              aria-checked={phase === 'returning'}
-              onClick={() => setPhase('returning')}
-              className={`flex min-h-[52px] items-center justify-center gap-2.5 rounded-lg px-4 py-3 text-sm font-extrabold transition-all cursor-pointer ${
-                phase === 'returning'
-                  ? 'bg-[#9A5B25] text-white shadow-xs'
-                  : 'bg-transparent text-[#5C5349] hover:bg-[#F5F1E9]'
-              }`}
-            >
-              <Home className="h-5 w-5 shrink-0" />
-              <span>العودة (الرجعة)</span>
-              <span
-                className={`rounded-md px-2 py-0.5 font-mono-num text-xs font-bold tabular-nums ${
-                  phase === 'returning' ? 'bg-white/20 text-white' : 'bg-[#EFEAE1] text-[#1E1A16]'
+            {allowedPhases.includes('returning') && (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={phase === 'returning'}
+                onClick={() => setPhase('returning')}
+                className={`flex min-h-[52px] items-center justify-center gap-2.5 rounded-lg px-4 py-3 text-sm font-extrabold transition-all cursor-pointer ${
+                  phase === 'returning'
+                    ? 'bg-[#9A5B25] text-white shadow-xs'
+                    : 'bg-transparent text-[#5C5349] hover:bg-[#F5F1E9]'
                 }`}
               >
-                {summary.returnPresent}/{summary.total}
-              </span>
-            </button>
+                <Home className="h-5 w-5 shrink-0" />
+                <span>العودة (الرجعة)</span>
+                <span
+                  className={`rounded-md px-2 py-0.5 font-mono-num text-xs font-bold tabular-nums ${
+                    phase === 'returning' ? 'bg-white/20 text-white' : 'bg-[#EFEAE1] text-[#1E1A16]'
+                  }`}
+                >
+                  {summary.returnPresent}/{summary.total}
+                </span>
+              </button>
+            )}
           </div>
 
           {/* Live Summary Cards */}
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
             <div className="rounded-xl border border-[#E4DDD2] bg-white p-4 sm:p-5">
-              <p className="text-xs font-bold text-[#6B6155]">إجمالي الركاب</p>
+              <p className="text-xs font-bold text-[#6B6155]">
+                {helperBus ? `إجمالي ركاب ${LABELS.buses[helperBus]}` : 'إجمالي الركاب'}
+              </p>
               <div className="mt-2 flex items-baseline justify-between">
                 <p
                   data-testid="attendance-total-count"
@@ -757,7 +1036,11 @@ export function AttendanceView({
                 {activePresentCount}
               </p>
               <p className="mt-1 text-[11px] font-semibold text-emerald-700">
-                {phase === 'going' ? 'مرحلة الذهاب (المشية)' : 'مرحلة العودة (الرجعة)'}
+                {crossBusOutCount > 0 && otherBus
+                  ? `منهم ${crossBusOutCount} حضر في ${LABELS.buses[otherBus]}`
+                  : phase === 'going'
+                    ? 'مرحلة الذهاب (المشية)'
+                    : 'مرحلة العودة (الرجعة)'}
               </p>
             </div>
 
@@ -842,8 +1125,12 @@ export function AttendanceView({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="ابحث بالاسم أو رقم الهاتف"
-                placeholder="ابحث فوراً بالاسم الثلاثي أو رقم الهاتف..."
+                aria-label={showPhones ? 'ابحث بالاسم أو رقم الهاتف' : 'ابحث بالاسم'}
+                placeholder={
+                  showPhones
+                    ? 'ابحث فوراً بالاسم الثلاثي أو رقم الهاتف...'
+                    : 'ابحث فوراً بالاسم الثلاثي...'
+                }
                 className="w-full rounded-lg border border-[#D4CBBF] bg-[#FAF8F4] py-2.5 pl-10 pr-10 text-sm text-[#1E1A16] focus:border-[#0B7285] focus:bg-white focus:outline-none"
               />
               {searchQuery && (
@@ -911,123 +1198,118 @@ export function AttendanceView({
                   ))}
                 </div>
               )}
+
+              {/* Cross-Bus Check-in Toggle for bus-scoped helpers */}
+              {isBusScopedHelper && otherBus && helperBus && (
+                <button
+                  type="button"
+                  aria-expanded={showOtherBusPanel}
+                  onClick={() => setShowOtherBusPanel((prev) => !prev)}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                    showOtherBusPanel
+                      ? 'border-amber-600 bg-amber-600 text-white'
+                      : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                  }`}
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                  <span>
+                    {showOtherBusPanel
+                      ? `إخفاء ركاب ${LABELS.buses[otherBus]}`
+                      : `تحضير راكب من ${LABELS.buses[otherBus]}`}
+                  </span>
+                  {crossBusBoardedHere.length > 0 && (
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 font-mono-num text-[11px] font-extrabold ${
+                        showOtherBusPanel ? 'bg-white/20 text-white' : 'bg-amber-200/80 text-amber-950'
+                      }`}
+                    >
+                      +{crossBusBoardedHere.length}
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Members List */}
-          {isLoading && members.length === 0 ? (
+          {/* Primary Members List */}
+          {isLoading && allMembers.length === 0 ? (
             <div className="rounded-xl border border-[#E4DDD2] bg-white p-10 text-center">
               <RefreshCw className="mx-auto h-6 w-6 animate-spin text-[#0B7285]" />
               <p className="mt-3 text-sm font-bold text-[#5C5349]">جارٍ تحميل كشف الركاب...</p>
             </div>
           ) : filteredMembers.length === 0 ? (
-            <div className="rounded-xl border border-[#E4DDD2] bg-white p-10 text-center">
+            <div className="rounded-xl border border-[#E4DDD2] bg-white p-8 text-center">
               <p className="font-display text-base font-extrabold text-[#1E1A16]">
-                لا توجد أسماء مطابقة للبحث أو الفلتر الحالي
+                لا توجد أسماء مطابقة في {helperBus ? LABELS.buses[helperBus] : 'القائمة الحالية'}
               </p>
               <p className="mt-1 text-xs text-[#6B6155]">
-                جرّب مسح كلمة البحث أو اختيار «الكل» لعرض جميع الأسماء المتاحة في نطاق صلاحيتك.
+                {isBusScopedHelper && otherBus && deferredSearch.trim()
+                  ? `إذا كان الراكب مسجلاً في ${LABELS.buses[otherBus]} ستجد اسمه في القسم التالي بالأسفل لتسجيل حضوره هنا.`
+                  : 'جرّب مسح كلمة البحث أو اختيار «الكل» لعرض جميع الأسماء.'}
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {filteredMembers.map((member) => {
-                const isPresent = phase === 'going' ? member.going : member.returning;
-                const toggleKey = `${member.memberId}_${phase}`;
-                const isBusy = Boolean(togglingIds[toggleKey]);
-                const colorInfo = member.colorGroup ? colorMap.get(member.colorGroup) : undefined;
-
-                return (
-                  <div
-                    key={member.memberId}
-                    data-testid={`attendance-card-${member.memberId}`}
-                    className={`flex items-center justify-between gap-3 rounded-xl border p-4 transition-all ${
-                      isPresent
-                        ? 'border-emerald-400 bg-emerald-50/80 shadow-xs'
-                        : 'border-[#E4DDD2] bg-white hover:border-[#C9BEB0]'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-display text-base font-extrabold text-[#1E1A16] break-words">
-                          {member.name}
-                        </h3>
-                        {member.isServant && (
-                          <span className="rounded-md border border-[#9A5B25]/30 bg-[#FAF4EC] px-2 py-0.5 text-[11px] font-bold text-[#7C4518]">
-                            خادم
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                        {member.bus && (
-                          <span className="rounded-md border border-[#D4CBBF] bg-[#FAF8F4] px-2 py-0.5 text-[#1E1A16]">
-                            {LABELS.buses[member.bus]}
-                          </span>
-                        )}
-
-                        {colorInfo && (
-                          <span
-                            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 ${colorInfo.badgeClass}`}
-                          >
-                            <span className={`h-2 w-2 rounded-full ${colorInfo.swatchClass}`} />
-                            <span>{colorInfo.label}</span>
-                          </span>
-                        )}
-
-                        <span
-                          className={`rounded-md border px-2 py-0.5 ${
-                            member.paid
-                              ? 'border-emerald-200 bg-emerald-100/80 text-emerald-800'
-                              : 'border-amber-200 bg-amber-100/80 text-amber-900'
-                          }`}
-                        >
-                          {member.paid ? 'مدفوع' : 'لم يدفع'}
-                        </span>
-                      </div>
-
-                      {member.phone && (
-                        <a
-                          href={`tel:${member.phone}`}
-                          dir="ltr"
-                          className="inline-flex items-center gap-1.5 font-mono-num text-xs font-semibold text-[#5C5349] hover:text-[#0B7285]"
-                        >
-                          <Phone className="h-3.5 w-3.5 text-[#0B7285]" />
-                          <span>{member.phone}</span>
-                        </a>
-                      )}
-                    </div>
-
-                    {/* Large Touch-Friendly Attendance Toggle Checkbox */}
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={isPresent}
-                      aria-label={`${isPresent ? 'إلغاء حضور' : 'تسجيل حضور'} ${member.name} في ${
-                        phase === 'going' ? 'الذهاب' : 'العودة'
-                      }`}
-                      disabled={isBusy}
-                      onClick={() => void handleToggleAttendance(member)}
-                      className={`flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-xl border-2 transition-all cursor-pointer disabled:opacity-60 ${
-                        isPresent
-                          ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm hover:bg-emerald-700'
-                          : 'border-[#C9BEB0] bg-[#FAF8F4] text-[#7A6F63] hover:border-[#0B7285] hover:bg-[#EDF8FA]'
-                      }`}
-                    >
-                      <Check
-                        className={`h-6 w-6 transition-transform ${
-                          isPresent ? 'scale-100 stroke-[3]' : 'scale-75 opacity-30'
-                        }`}
-                      />
-                      <span className="text-[10px] font-extrabold leading-none">
-                        {isPresent ? 'حاضر' : 'تحضير'}
-                      </span>
-                    </button>
-                  </div>
-                );
-              })}
+              {filteredMembers.map((member) => renderMemberCard(member, false))}
             </div>
           )}
+
+          {/* Cross-Bus Riders Boarded Here (summary list when panel is closed) */}
+          {isBusScopedHelper &&
+            helperBus &&
+            otherBus &&
+            !showOtherBusPanel &&
+            !deferredSearch.trim() &&
+            crossBusBoardedHere.length > 0 && (
+              <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/40 p-4">
+                <div className="flex items-center gap-2">
+                  <ArrowLeftRight className="h-4 w-4 text-amber-700" />
+                  <h2 className="font-display text-sm font-extrabold text-amber-950">
+                    ركاب من {LABELS.buses[otherBus]} تم تحضيرهم في {LABELS.buses[helperBus]} (
+                    {crossBusBoardedHere.length})
+                  </h2>
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {crossBusBoardedHere.map((member) => renderMemberCard(member, true))}
+                </div>
+              </section>
+            )}
+
+          {/* Other-Bus Search / Manual Cross-Bus Check-in Section (for bus-scoped helpers) */}
+          {isBusScopedHelper &&
+            helperBus &&
+            otherBus &&
+            (showOtherBusPanel || (deferredSearch.trim() !== '' && otherBusMembers.length > 0)) && (
+              <section
+                data-testid="other-bus-checkin-section"
+                className="space-y-3 rounded-xl border border-amber-300 bg-amber-50/50 p-4 sm:p-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-3">
+                  <div className="flex items-center gap-2">
+                    <ArrowLeftRight className="h-4 w-4 text-amber-700" />
+                    <div>
+                      <h2 className="font-display text-sm font-extrabold text-amber-950">
+                        ركاب مسجلون في {LABELS.buses[otherBus]} — تحضير في {LABELS.buses[helperBus]}
+                      </h2>
+                      <p className="text-[11px] text-amber-900/80">
+                        عند تحضير أي راكب من هنا، سيظهر لمسؤول {LABELS.buses[otherBus]} أنه تم أخذ حضوره في{' '}
+                        {LABELS.buses[helperBus]} مع تفعيل مربع الحضور تلقائياً.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {otherBusMembers.length === 0 ? (
+                  <p className="py-4 text-center text-xs font-bold text-amber-900">
+                    لا توجد أسماء مطابقة في {LABELS.buses[otherBus]}.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {otherBusMembers.map((member) => renderMemberCard(member, true))}
+                  </div>
+                )}
+              </section>
+            )}
         </div>
       )}
     </div>

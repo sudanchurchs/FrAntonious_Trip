@@ -168,6 +168,9 @@ export interface AttendanceUser {
   username: string;
   role: AttendanceRole;
   scope: AttendanceScope;
+  canViewPhones: boolean;
+  canTakeGoing: boolean;
+  canTakeReturning: boolean;
   active: boolean;
   createdAt: string;
 }
@@ -184,6 +187,8 @@ export interface AttendanceMember {
   paid: boolean;
   going: boolean;
   returning: boolean;
+  goingBus: BusKey | '';
+  returnBus: BusKey | '';
 }
 
 export interface AttendanceBusSummary {

@@ -1012,7 +1012,8 @@ export async function toggleAttendanceInSheets(
   authToken: string,
   memberId: string,
   phase: AttendancePhase,
-  present: boolean
+  present: boolean,
+  boardedBus?: BusKey
 ): Promise<AttendanceApiResponse> {
   return postAttendanceAction(
     scriptUrl,
@@ -1022,6 +1023,7 @@ export async function toggleAttendanceInSheets(
       memberId,
       phase,
       present,
+      boardedBus: boardedBus || undefined,
     },
     4
   );
@@ -1035,6 +1037,9 @@ export async function addAttendanceUserInSheets(
     newUsername: string;
     newPassword: string;
     scope: AttendanceScope;
+    canViewPhones: boolean;
+    canTakeGoing: boolean;
+    canTakeReturning: boolean;
   }
 ): Promise<AttendanceApiResponse> {
   return postAttendanceAction(
@@ -1046,6 +1051,9 @@ export async function addAttendanceUserInSheets(
       newUsername: input.newUsername.trim().toLowerCase(),
       newPassword: input.newPassword.trim(),
       scope: input.scope,
+      canViewPhones: Boolean(input.canViewPhones),
+      canTakeGoing: Boolean(input.canTakeGoing),
+      canTakeReturning: Boolean(input.canTakeReturning),
     },
     3
   );
@@ -1059,6 +1067,9 @@ export async function updateAttendanceUserInSheets(
     displayName?: string;
     newPassword?: string;
     scope?: AttendanceScope;
+    canViewPhones?: boolean;
+    canTakeGoing?: boolean;
+    canTakeReturning?: boolean;
     active?: boolean;
   }
 ): Promise<AttendanceApiResponse> {
@@ -1071,6 +1082,9 @@ export async function updateAttendanceUserInSheets(
       displayName: input.displayName?.trim() || undefined,
       newPassword: input.newPassword?.trim() || undefined,
       scope: input.scope,
+      canViewPhones: input.canViewPhones,
+      canTakeGoing: input.canTakeGoing,
+      canTakeReturning: input.canTakeReturning,
       active: input.active,
     },
     3

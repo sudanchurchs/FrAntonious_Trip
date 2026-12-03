@@ -8,12 +8,16 @@ import {
   canUserAccessBusFilter,
   canUserAccessMember,
   canUserManageAttendanceUsers,
+  canUserResetAttendance,
+  canUserResetPhase,
   canUserTakePhase,
   canUserViewPhones,
   canViewAttendanceManagement,
   computeAttendanceSummary,
+  createDefaultAttendanceActiveRounds,
   detectWhatsAppPlatform,
   filterAttendanceMembers,
+  filterRoundsForUser,
   formatPhoneForTel,
   getAllowedPhasesForUser,
   getCrossBusAttendanceInfo,
@@ -21,6 +25,8 @@ import {
   isOtherBusPassenger,
   normalizeAttendanceColorValue,
   normalizeBusValue,
+  resetLocalAttendancePhase,
+  resolveAllowedResetScopes,
   validateNewAttendanceUserInput,
 } from './attendance';
 import {
@@ -39,6 +45,7 @@ const superAdmin: AttendanceUser = {
   canViewPhones: true,
   canTakeGoing: true,
   canTakeReturning: true,
+  canResetAttendance: true,
   active: true,
   createdAt: '2026/11/30 08:00',
 };
@@ -52,6 +59,7 @@ const bus1HelperNoPhoneGoingOnly: AttendanceUser = {
   canViewPhones: false,
   canTakeGoing: true,
   canTakeReturning: false,
+  canResetAttendance: true,
   active: true,
   createdAt: '2026/11/30 08:05',
 };
@@ -65,6 +73,7 @@ const bus2HelperWithPhoneBoth: AttendanceUser = {
   canViewPhones: true,
   canTakeGoing: true,
   canTakeReturning: true,
+  canResetAttendance: false,
   active: true,
   createdAt: '2026/11/30 08:08',
 };
@@ -78,6 +87,7 @@ const allHelperNoPhoneReturnOnly: AttendanceUser = {
   canViewPhones: false,
   canTakeGoing: false,
   canTakeReturning: true,
+  canResetAttendance: true,
   active: true,
   createdAt: '2026/11/30 08:10',
 };
@@ -435,5 +445,135 @@ test('validateNewAttendanceUserInput rejects invalid usernames, short passwords,
       canTakeReturning: false,
     }),
     null
+  );
+});
+
+test('canResetAttendance RBAC enforces super_admin, helper grant, phase permission, and bus scopes', () => {
+  assert.equal(canUserResetAttendance(superAdmin), true);
+  assert.equal(canUserResetPhase(superAdmin, 'going'), true);
+  assert.equal(canUserResetPhase(superAdmin, 'returning'), true);
+  assert.deepEqual(resolveAllowedResetScopes(superAdmin), ['all', 'bus1', 'bus2']);
+
+  // Helper with canResetAttendance=false cannot reset either phase
+  assert.equal(canUserResetAttendance(bus2HelperWithPhoneBoth), false);
+  assert.equal(canUserResetPhase(bus2HelperWithPhoneBoth, 'going'), false);
+  assert.equal(canUserResetPhase(bus2HelperWithPhoneBoth, 'returning'), false);
+  assert.deepEqual(resolveAllowedResetScopes(bus2HelperWithPhoneBoth), ['bus2']);
+
+  // Helper with canResetAttendance=true & going-only can reset going ONLY and scope is locked to bus1
+  assert.equal(canUserResetAttendance(bus1HelperNoPhoneGoingOnly), true);
+  assert.equal(canUserResetPhase(bus1HelperNoPhoneGoingOnly, 'going'), true);
+  assert.equal(canUserResetPhase(bus1HelperNoPhoneGoingOnly, 'returning'), false);
+  assert.deepEqual(resolveAllowedResetScopes(bus1HelperNoPhoneGoingOnly), ['bus1']);
+
+  // All-scope helper with canResetAttendance=true & returning-only can reset returning ONLY across scopes
+  assert.equal(canUserResetPhase(allHelperNoPhoneReturnOnly, 'going'), false);
+  assert.equal(canUserResetPhase(allHelperNoPhoneReturnOnly, 'returning'), true);
+  assert.deepEqual(resolveAllowedResetScopes(allHelperNoPhoneReturnOnly), ['all', 'bus1', 'bus2']);
+});
+
+test('unlimited multi-round resets preserve every prior round and keep going/returning & bus scopes isolated', () => {
+  const active0 = createDefaultAttendanceActiveRounds();
+  const marks0 = {
+    '1001_0': { going: true, returning: true, goingBus: 'bus1' as const, returnBus: 'bus1' as const },
+    '1001_1': { going: true, returning: false, goingBus: 'bus2' as const, returnBus: '' as const },
+    '1002_0': { going: false, returning: true, goingBus: '' as const, returnBus: 'bus2' as const },
+  };
+
+  // Round 1 reset for going (all buses)
+  const r1 = resetLocalAttendancePhase({
+    registrations: sampleRegistrations,
+    marks: marks0,
+    activeRounds: active0,
+    existingRounds: [],
+    phase: 'going',
+    targetScope: 'all',
+    archivedBy: 'ميخائيل إدور',
+    label: 'التجمع الصباحي',
+    now: new Date('2026-12-03T07:00:00Z'),
+  });
+
+  assert.equal(r1.archive.roundNumber, 1);
+  assert.equal(r1.archive.phase, 'going');
+  assert.equal(r1.archive.label, 'التجمع الصباحي');
+  assert.equal(r1.archive.presentCount, 2);
+  assert.equal(r1.archive.totalCount, 4);
+  assert.equal(r1.nextActiveRounds.going.bus1, 2);
+  assert.equal(r1.nextActiveRounds.going.bus2, 2);
+  // Returning rounds and returning marks MUST remain untouched
+  assert.equal(r1.nextActiveRounds.returning.bus1, 1);
+  assert.equal(r1.nextMarks['1001_0'].going, false);
+  assert.equal(r1.nextMarks['1001_0'].returning, true);
+  assert.equal(r1.nextMarks['1002_0'].returning, true);
+
+  // Round 2 check-in: 1002_0 (registered bus2) boards bus1 (cross-bus), plus 1001_0 on bus1, 1001_1 on bus2
+  const marksForR2 = {
+    ...r1.nextMarks,
+    '1001_0': { ...r1.nextMarks['1001_0'], going: true, goingBus: 'bus1' as const },
+    '1001_1': { ...r1.nextMarks['1001_1'], going: true, goingBus: 'bus2' as const },
+    '1002_0': { ...r1.nextMarks['1002_0'], going: true, goingBus: 'bus1' as const },
+  };
+
+  // Bus1-scoped helper resets going ONLY for bus1
+  const r2 = resetLocalAttendancePhase({
+    registrations: sampleRegistrations,
+    marks: marksForR2,
+    activeRounds: r1.nextActiveRounds,
+    existingRounds: r1.nextRounds,
+    phase: 'going',
+    targetScope: 'bus1',
+    archivedBy: 'مينا جرجس',
+    label: 'استراحة الزعفرانة',
+    now: new Date('2026-12-03T09:30:00Z'),
+  });
+
+  assert.equal(r2.archive.roundNumber, 2);
+  assert.equal(r2.archive.scope, 'bus1');
+  // 1001_0 (bus1) + 1002_0 (boarded bus1 cross-bus) were archived and cleared
+  assert.equal(r2.archive.presentCount, 2);
+  assert.equal(r2.nextMarks['1001_0'].going, false);
+  assert.equal(r2.nextMarks['1002_0'].going, false);
+  // 1001_1 (bus2) MUST remain untouched by bus1 reset!
+  assert.equal(r2.nextMarks['1001_1'].going, true);
+  assert.equal(r2.nextActiveRounds.going.bus1, 3);
+  assert.equal(r2.nextActiveRounds.going.bus2, 2);
+
+  // Round 3 reset for returning (all) — proves unlimited rounds across both phases
+  const r3 = resetLocalAttendancePhase({
+    registrations: sampleRegistrations,
+    marks: r2.nextMarks,
+    activeRounds: r2.nextActiveRounds,
+    existingRounds: r2.nextRounds,
+    phase: 'returning',
+    targetScope: 'all',
+    archivedBy: 'بيشوي عادل',
+    label: 'قبل التحرك من الدير',
+    now: new Date('2026-12-03T16:00:00Z'),
+  });
+
+  assert.equal(r3.archive.roundNumber, 1);
+  assert.equal(r3.archive.phase, 'returning');
+  assert.equal(r3.archive.presentCount, 2);
+  assert.equal(r3.nextActiveRounds.returning.bus1, 2);
+  assert.equal(r3.nextActiveRounds.returning.bus2, 2);
+  // All 3 archived rounds are preserved permanently (newest first)
+  assert.equal(r3.nextRounds.length, 3);
+  assert.equal(r3.nextRounds[2].label, 'التجمع الصباحي');
+  assert.equal(r3.nextRounds[1].label, 'استراحة الزعفرانة');
+  assert.equal(r3.nextRounds[0].label, 'قبل التحرك من الدير');
+
+  // Scope isolation on rounds history for bus1 helper (excludes servants & bus2-only entries)
+  const bus1Visible = filterRoundsForUser(r3.nextRounds, bus1HelperNoPhoneGoingOnly);
+  assert.equal(bus1Visible.length, 3);
+  assert.equal(
+    bus1Visible.every((rnd) => rnd.entries.every((e) => !e.isServant)),
+    true
+  );
+  // Bus2 helper must NOT see bus1-only round r2
+  const bus2Visible = filterRoundsForUser(r3.nextRounds, bus2HelperWithPhoneBoth);
+  assert.equal(bus2Visible.length, 2);
+  assert.equal(
+    bus2Visible.some((rnd) => rnd.scope === 'bus1'),
+    false
   );
 });

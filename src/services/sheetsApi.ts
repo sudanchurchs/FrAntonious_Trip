@@ -1,8 +1,10 @@
 import {
   BUS_CAPACITY,
   COLOR_GROUP_CAPACITY,
+  type AttendanceActiveRounds,
   type AttendanceMember,
   type AttendancePhase,
+  type AttendanceRoundArchive,
   type AttendanceScope,
   type AttendanceSummary,
   type AttendanceUser,
@@ -23,7 +25,9 @@ import {
 } from '../utils/validation';
 import {
   computeAttendanceSummary,
+  normalizeAttendanceActiveRounds,
   normalizeAttendanceMember,
+  normalizeAttendanceRoundArchive,
   normalizeAttendanceUser,
 } from '../utils/attendance';
 import { normalizeDeletedMemberRecord } from '../utils/deletedArchive';
@@ -932,6 +936,9 @@ export interface AttendanceApiResponse {
   members?: AttendanceMember[];
   summary?: AttendanceSummary;
   attendanceUsers?: AttendanceUser[];
+  rounds?: AttendanceRoundArchive[];
+  activeRounds?: AttendanceActiveRounds;
+  archivedRound?: AttendanceRoundArchive;
 }
 
 function normalizeAttendanceResponse(raw: Record<string, unknown>): AttendanceApiResponse {
@@ -947,6 +954,17 @@ function normalizeAttendanceResponse(raw: Record<string, unknown>): AttendanceAp
         .map(normalizeAttendanceUser)
         .filter((item): item is AttendanceUser => Boolean(item))
     : undefined;
+  const rounds = Array.isArray(raw.rounds)
+    ? raw.rounds
+        .map(normalizeAttendanceRoundArchive)
+        .filter((item): item is AttendanceRoundArchive => Boolean(item))
+    : undefined;
+  const activeRounds = raw.activeRounds
+    ? normalizeAttendanceActiveRounds(raw.activeRounds)
+    : undefined;
+  const archivedRound = raw.archivedRound
+    ? (normalizeAttendanceRoundArchive(raw.archivedRound) ?? undefined)
+    : undefined;
   const summary = members ? computeAttendanceSummary(members) : undefined;
 
   return {
@@ -959,6 +977,9 @@ function normalizeAttendanceResponse(raw: Record<string, unknown>): AttendanceAp
     members,
     summary,
     attendanceUsers,
+    rounds,
+    activeRounds,
+    archivedRound,
   };
 }
 
@@ -1048,6 +1069,7 @@ export async function addAttendanceUserInSheets(
     canViewPhones: boolean;
     canTakeGoing: boolean;
     canTakeReturning: boolean;
+    canResetAttendance: boolean;
   }
 ): Promise<AttendanceApiResponse> {
   return postAttendanceAction(
@@ -1062,6 +1084,7 @@ export async function addAttendanceUserInSheets(
       canViewPhones: Boolean(input.canViewPhones),
       canTakeGoing: Boolean(input.canTakeGoing),
       canTakeReturning: Boolean(input.canTakeReturning),
+      canResetAttendance: Boolean(input.canResetAttendance),
     },
     3
   );
@@ -1078,6 +1101,7 @@ export async function updateAttendanceUserInSheets(
     canViewPhones?: boolean;
     canTakeGoing?: boolean;
     canTakeReturning?: boolean;
+    canResetAttendance?: boolean;
     active?: boolean;
   }
 ): Promise<AttendanceApiResponse> {
@@ -1093,6 +1117,7 @@ export async function updateAttendanceUserInSheets(
       canViewPhones: input.canViewPhones,
       canTakeGoing: input.canTakeGoing,
       canTakeReturning: input.canTakeReturning,
+      canResetAttendance: input.canResetAttendance,
       active: input.active,
     },
     3
@@ -1110,6 +1135,28 @@ export async function deleteAttendanceUserInSheets(
       action: 'deleteAttendanceUser',
       authToken,
       userId,
+    },
+    3
+  );
+}
+
+export async function resetAttendancePhaseInSheets(
+  scriptUrl: string,
+  authToken: string,
+  input: {
+    phase: AttendancePhase;
+    targetScope: AttendanceScope;
+    label?: string;
+  }
+): Promise<AttendanceApiResponse> {
+  return postAttendanceAction(
+    scriptUrl,
+    {
+      action: 'resetAttendancePhase',
+      authToken,
+      phase: input.phase,
+      targetScope: input.targetScope,
+      label: (input.label || '').trim().slice(0, 80),
     },
     3
   );

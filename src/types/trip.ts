@@ -156,6 +156,8 @@ export const ADMIN_PIN_HASH_KEY = 'trip_admin_pin_hash_v2';
 export const ADMIN_SESSION_KEY = 'trip_admin_session_v1';
 export const ATTENDANCE_MARKS_STORAGE_KEY = 'trip_attendance_marks_v1';
 export const ATTENDANCE_USERS_STORAGE_KEY = 'trip_attendance_users_v1';
+export const ATTENDANCE_ROUNDS_STORAGE_KEY = 'trip_attendance_rounds_v1';
+export const ATTENDANCE_ACTIVE_ROUNDS_STORAGE_KEY = 'trip_attendance_active_rounds_v1';
 export const DELETED_ARCHIVE_STORAGE_KEY = 'trip_deleted_archive_v1';
 export const ADMIN_STRESS_SECRET = 'THREEYOUTH_ANTHONY_2026_ADMIN';
 
@@ -195,6 +197,7 @@ export interface AttendanceUser {
   canViewPhones: boolean;
   canTakeGoing: boolean;
   canTakeReturning: boolean;
+  canResetAttendance: boolean;
   active: boolean;
   createdAt: string;
 }
@@ -235,6 +238,43 @@ export interface AttendanceSummary {
 export interface AttendanceSession {
   user: AttendanceUser;
   authToken: string;
+}
+
+export interface AttendancePhaseBusRounds {
+  bus1: number;
+  bus2: number;
+}
+
+export interface AttendanceActiveRounds {
+  going: AttendancePhaseBusRounds;
+  returning: AttendancePhaseBusRounds;
+}
+
+export interface AttendanceRoundMemberEntry {
+  memberId: string;
+  name: string;
+  bus: BusKey | '';
+  isServant: boolean;
+  present: boolean;
+  boardedBus: BusKey | '';
+}
+
+export interface AttendanceRoundArchive {
+  id: string;
+  phase: AttendancePhase;
+  scope: AttendanceScope;
+  roundNumber: number;
+  label: string;
+  archivedAt: string;
+  archivedBy: string;
+  totalCount: number;
+  presentCount: number;
+  absentCount: number;
+  bus1Present: number;
+  bus1Total: number;
+  bus2Present: number;
+  bus2Total: number;
+  entries: AttendanceRoundMemberEntry[];
 }
 
 // Official WhatsApp numbers for the two organizers

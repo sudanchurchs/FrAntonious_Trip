@@ -8,21 +8,27 @@ import {
   ClipboardCheck,
   Clock,
   Copy,
+  History,
   Home,
   LogOut,
   Phone,
   RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   Users,
   X,
 } from 'lucide-react';
 import {
+  ATTENDANCE_ACTIVE_ROUNDS_STORAGE_KEY,
   ATTENDANCE_MARKS_STORAGE_KEY,
+  ATTENDANCE_ROUNDS_STORAGE_KEY,
   COLOR_GROUP_LIST,
   LABELS,
+  type AttendanceActiveRounds,
   type AttendanceMember,
   type AttendancePhase,
+  type AttendanceRoundArchive,
   type AttendanceScope,
   type AttendanceSession,
   type AttendanceSummary,
@@ -38,6 +44,7 @@ import {
   attendanceLogoutInSheets,
   deleteAttendanceUserInSheets,
   fetchAttendanceDataFromSheets,
+  resetAttendancePhaseInSheets,
   toggleAttendanceInSheets,
   updateAttendanceUserInSheets,
 } from '../services/sheetsApi';
@@ -48,10 +55,13 @@ import {
   canUserAccessBusFilter,
   canUserAccessMember,
   canUserManageAttendanceUsers,
+  canUserResetPhase,
   canUserTakePhase,
   canUserViewPhones,
   computeAttendanceSummary,
+  createDefaultAttendanceActiveRounds,
   filterAttendanceMembers,
+  filterRoundsForUser,
   formatPhoneForTel,
   getAllowedPhasesForUser,
   getAttendancePhasesLabel,
@@ -61,9 +71,14 @@ import {
   getOtherBusKey,
   hashLocalPassword,
   isOtherBusPassenger,
+  loadLocalActiveRounds,
   loadLocalAttendanceMarks,
+  loadLocalAttendanceRounds,
   loadLocalAttendanceUsers,
+  resetLocalAttendancePhase,
+  saveLocalActiveRounds,
   saveLocalAttendanceMarks,
+  saveLocalAttendanceRounds,
   saveLocalAttendanceUsers,
   toPublicAttendanceUser,
   type AttendanceBusFilter,
@@ -71,6 +86,7 @@ import {
   type AttendanceStatusFilter,
 } from '../utils/attendance';
 import { AttendanceLoginGate } from './AttendanceLoginGate';
+import { AttendanceRoundsModal, ResetAttendanceConfirmModal } from './AttendanceRoundsModal';
 import { AttendanceUsersManager } from './AttendanceUsersManager';
 import { WhatsAppChooserModal, WhatsAppOfficialIcon } from './WhatsAppChooserModal';
 
@@ -98,16 +114,28 @@ export function AttendanceView({
   const [showOtherBusPanel, setShowOtherBusPanel] = useState(false);
 
   const [cloudMembers, setCloudMembers] = useState<AttendanceMember[]>([]);
+  const [cloudRounds, setCloudRounds] = useState<AttendanceRoundArchive[]>([]);
+  const [cloudActiveRounds, setCloudActiveRounds] = useState<AttendanceActiveRounds>(
+    createDefaultAttendanceActiveRounds
+  );
   const [attendanceUsers, setAttendanceUsers] = useState<AttendanceUser[]>([]);
   const [localMarks, setLocalMarks] = useState<AttendanceMarksMap>(loadLocalAttendanceMarks);
+  const [localRounds, setLocalRounds] = useState<AttendanceRoundArchive[]>(loadLocalAttendanceRounds);
+  const [localActiveRounds, setLocalActiveRounds] = useState<AttendanceActiveRounds>(
+    loadLocalActiveRounds
+  );
 
   const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isResettingPhase, setIsResettingPhase] = useState(false);
   const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
   const [noticeError, setNoticeError] = useState('');
+  const [roundSuccessMsg, setRoundSuccessMsg] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
   const [linkCopied, setLinkCopied] = useState(false);
   const [whatsAppTarget, setWhatsAppTarget] = useState<{ name: string; phone: string } | null>(null);
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [showRoundsModal, setShowRoundsModal] = useState(false);
 
   const isCloudConnected = isValidGoogleScriptUrl(googleScriptUrl);
   const inFlightToggleCountRef = useRef(0);
@@ -130,12 +158,16 @@ export function AttendanceView({
     }
   }, [session, phase]);
 
-  // Sync local attendance marks across tabs in local mode
+  // Sync local attendance marks & rounds across tabs in local mode
   useEffect(() => {
     if (isCloudConnected) return;
     const handleStorage = (e: StorageEvent) => {
       if (e.key === ATTENDANCE_MARKS_STORAGE_KEY) {
         setLocalMarks(loadLocalAttendanceMarks());
+      } else if (e.key === ATTENDANCE_ROUNDS_STORAGE_KEY) {
+        setLocalRounds(loadLocalAttendanceRounds());
+      } else if (e.key === ATTENDANCE_ACTIVE_ROUNDS_STORAGE_KEY) {
+        setLocalActiveRounds(loadLocalActiveRounds());
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -162,6 +194,8 @@ export function AttendanceView({
           if (res.unauthorized) {
             setSession(null);
             setCloudMembers([]);
+            setCloudRounds([]);
+            setCloudActiveRounds(createDefaultAttendanceActiveRounds());
             setAttendanceUsers([]);
             setNoticeError('');
             return;
@@ -177,6 +211,12 @@ export function AttendanceView({
         }
         if (Array.isArray(res.members) && inFlightToggleCountRef.current === 0) {
           setCloudMembers(res.members);
+        }
+        if (Array.isArray(res.rounds)) {
+          setCloudRounds(res.rounds);
+        }
+        if (res.activeRounds) {
+          setCloudActiveRounds(res.activeRounds);
         }
         if (Array.isArray(res.attendanceUsers)) {
           setAttendanceUsers(res.attendanceUsers);
@@ -249,6 +289,13 @@ export function AttendanceView({
   const allowBusFilter = canUserAccessBusFilter(session?.user);
   const isSuperAdmin = canUserManageAttendanceUsers(session?.user);
   const showPhones = canUserViewPhones(session?.user);
+  const canResetCurrentPhase = canUserResetPhase(session?.user, phase);
+  const activeRounds = isCloudConnected ? cloudActiveRounds : localActiveRounds;
+  const visibleRounds = useMemo<AttendanceRoundArchive[]>(() => {
+    if (!session) return [];
+    if (isCloudConnected) return cloudRounds;
+    return filterRoundsForUser(localRounds, session.user);
+  }, [session, isCloudConnected, cloudRounds, localRounds]);
   const allowedPhases = useMemo(() => getAllowedPhasesForUser(session?.user), [session?.user]);
   const isBusScopedHelper = Boolean(
     session &&
@@ -371,11 +418,16 @@ export function AttendanceView({
     const token = session?.authToken;
     setSession(null);
     setCloudMembers([]);
+    setCloudRounds([]);
+    setCloudActiveRounds(createDefaultAttendanceActiveRounds());
     setAttendanceUsers([]);
     setActiveTab('attendance');
     setPhase('going');
     setShowOtherBusPanel(false);
+    setShowResetModal(false);
+    setShowRoundsModal(false);
     setNoticeError('');
+    setRoundSuccessMsg('');
     if (isCloudConnected && token) {
       void attendanceLogoutInSheets(googleScriptUrl, token).catch(() => {});
     }
@@ -464,6 +516,12 @@ export function AttendanceView({
       if (Array.isArray(res.members)) {
         setCloudMembers(res.members);
       }
+      if (Array.isArray(res.rounds)) {
+        setCloudRounds(res.rounds);
+      }
+      if (res.activeRounds) {
+        setCloudActiveRounds(res.activeRounds);
+      }
       if (Array.isArray(res.attendanceUsers)) {
         setAttendanceUsers(res.attendanceUsers);
       }
@@ -481,6 +539,106 @@ export function AttendanceView({
     }
   };
 
+  const handleConfirmResetPhase = async (input: {
+    targetScope: AttendanceScope;
+    label: string;
+  }) => {
+    if (!session) return;
+    if (!canUserResetPhase(session.user, phase)) {
+      setNoticeError('ليس لديك صلاحية تفريغ الحضور لهذه المرحلة.');
+      setShowResetModal(false);
+      return;
+    }
+
+    setNoticeError('');
+    setRoundSuccessMsg('');
+    setIsResettingPhase(true);
+    inFlightToggleCountRef.current += 1;
+
+    try {
+      const phaseLabel = phase === 'going' ? 'الذهاب (المشية)' : 'العودة (الرجعة)';
+
+      if (isCloudConnected) {
+        const res = await resetAttendancePhaseInSheets(googleScriptUrl, session.authToken, {
+          phase,
+          targetScope: input.targetScope,
+          label: input.label,
+        });
+        if (!res.ok) {
+          if (res.unauthorized) {
+            setSession(null);
+            setShowResetModal(false);
+            return;
+          }
+          const rawErr = res.error || 'تعذر تفريغ الحضور وحفظ الجولة السابقة.';
+          if (rawErr.includes('عملية غير معروفة: resetAttendancePhase')) {
+            setNoticeError(
+              'يرجى تحديث كود Google Apps Script ونشر إصدار جديد (New version) لتفعيل ميزة تفريغ وحفظ النداءات.'
+            );
+          } else {
+            setNoticeError(rawErr);
+          }
+          setShowResetModal(false);
+          return;
+        }
+
+        if (Array.isArray(res.members)) {
+          setCloudMembers(res.members);
+        }
+        if (Array.isArray(res.rounds)) {
+          setCloudRounds(res.rounds);
+        }
+        if (res.activeRounds) {
+          setCloudActiveRounds(res.activeRounds);
+        }
+        if (Array.isArray(res.attendanceUsers)) {
+          setAttendanceUsers(res.attendanceUsers);
+        }
+        const savedRoundNo = res.archivedRound?.roundNumber ?? 1;
+        setRoundSuccessMsg(
+          `تم حفظ النداء #${savedRoundNo} (${phaseLabel}) في سجل النداءات السابقة بشكل دائم، وبدأ النداء #${savedRoundNo + 1} الآن.`
+        );
+        setLastSyncedAt(formatTimeNow());
+        setShowResetModal(false);
+        return;
+      }
+
+      // Local mode: immutable archive + clear only chosen phase & scope
+      const effectiveScope: AttendanceScope =
+        session.user.role === 'super_admin' || session.user.scope === 'all'
+          ? input.targetScope
+          : session.user.scope;
+
+      const result = resetLocalAttendancePhase({
+        registrations,
+        marks: localMarks,
+        activeRounds: localActiveRounds,
+        existingRounds: localRounds,
+        phase,
+        targetScope: effectiveScope,
+        archivedBy: session.user.displayName,
+        label: input.label,
+      });
+
+      saveLocalAttendanceMarks(result.nextMarks);
+      saveLocalAttendanceRounds(result.nextRounds);
+      saveLocalActiveRounds(result.nextActiveRounds);
+      setLocalMarks(result.nextMarks);
+      setLocalRounds(result.nextRounds);
+      setLocalActiveRounds(result.nextActiveRounds);
+      setRoundSuccessMsg(
+        `تم حفظ النداء #${result.archive.roundNumber} (${phaseLabel}) في سجل النداءات السابقة بشكل دائم، وبدأ النداء #${result.archive.roundNumber + 1} الآن.`
+      );
+      setLastSyncedAt(formatTimeNow());
+      setShowResetModal(false);
+    } catch {
+      setNoticeError('تعذر الاتصال بالسيرفر لتفريغ الحضور وحفظ الجولة السابقة.');
+    } finally {
+      inFlightToggleCountRef.current = Math.max(0, inFlightToggleCountRef.current - 1);
+      setIsResettingPhase(false);
+    }
+  };
+
   const handleAddAttendanceUser = async (input: {
     displayName: string;
     newUsername: string;
@@ -489,6 +647,7 @@ export function AttendanceView({
     canViewPhones: boolean;
     canTakeGoing: boolean;
     canTakeReturning: boolean;
+    canResetAttendance: boolean;
   }): Promise<string | null> => {
     if (!session || session.user.role !== 'super_admin') {
       return 'هذه الصلاحية مخصصة لميخائيل إدور فقط.';
@@ -528,6 +687,7 @@ export function AttendanceView({
       canViewPhones: Boolean(input.canViewPhones),
       canTakeGoing: Boolean(input.canTakeGoing),
       canTakeReturning: Boolean(input.canTakeReturning),
+      canResetAttendance: Boolean(input.canResetAttendance),
       active: true,
       createdAt,
     });
@@ -544,6 +704,7 @@ export function AttendanceView({
     canViewPhones?: boolean;
     canTakeGoing?: boolean;
     canTakeReturning?: boolean;
+    canResetAttendance?: boolean;
     active?: boolean;
   }): Promise<string | null> => {
     if (!session || session.user.role !== 'super_admin') {
@@ -580,6 +741,9 @@ export function AttendanceView({
           }
           if (typeof input.canTakeReturning === 'boolean') {
             users[i].canTakeReturning = input.canTakeReturning;
+          }
+          if (typeof input.canResetAttendance === 'boolean') {
+            users[i].canResetAttendance = input.canResetAttendance;
           }
           if (typeof input.active === 'boolean') {
             users[i].active = input.active;
@@ -837,6 +1001,8 @@ export function AttendanceView({
                 void fetchCloudAttendance(session.authToken, false);
               } else {
                 setLocalMarks(loadLocalAttendanceMarks());
+                setLocalRounds(loadLocalAttendanceRounds());
+                setLocalActiveRounds(loadLocalActiveRounds());
                 setLastSyncedAt(formatTimeNow());
               }
             }}
@@ -998,6 +1164,84 @@ export function AttendanceView({
               </button>
             )}
           </div>
+
+          {/* Active Round Bar: Unlimited Multi-Round Reset + Permanent History */}
+          <div className="flex flex-col gap-3 rounded-xl border border-[#E4DDD2] bg-white px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono-num text-xs font-extrabold text-white ${
+                  phase === 'going' ? 'bg-[#0B7285]' : 'bg-[#9A5B25]'
+                }`}
+              >
+                {helperBus ? (
+                  <span>النداء #{activeRounds[phase][helperBus]}</span>
+                ) : activeRounds[phase].bus1 === activeRounds[phase].bus2 ? (
+                  <span>النداء #{activeRounds[phase].bus1}</span>
+                ) : (
+                  <span>
+                    الباص 1: #{activeRounds[phase].bus1} • الباص 2: #{activeRounds[phase].bus2}
+                  </span>
+                )}
+              </span>
+              <span className="text-xs font-bold text-[#1E1A16]">
+                {phase === 'going' ? 'الذهاب (المشية)' : 'العودة (الرجعة)'}
+              </span>
+              <span className="text-[11px] text-[#6B6155]">
+                • يمكن أخذ الحضور أكثر من مرة مع حفظ كل نداء سابق بشكل دائم
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRoundsModal(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D4CBBF] bg-[#FAF8F4] px-3 py-1.5 text-xs font-bold text-[#1E1A16] transition-colors hover:bg-[#EFEAE1] cursor-pointer"
+              >
+                <History className="h-3.5 w-3.5 text-[#0B7285]" />
+                <span>سجل النداءات السابقة</span>
+                <span className="rounded-md bg-[#E4DDD2] px-1.5 py-0.5 font-mono-num text-[11px] font-extrabold text-[#1E1A16]">
+                  {visibleRounds.length}
+                </span>
+              </button>
+
+              {canResetCurrentPhase && (
+                <button
+                  type="button"
+                  disabled={isResettingPhase}
+                  onClick={() => setShowResetModal(true)}
+                  data-testid="reset-attendance-phase-btn"
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-extrabold text-white transition-colors cursor-pointer disabled:opacity-60 ${
+                    phase === 'going'
+                      ? 'bg-[#0B7285] hover:bg-[#095C6B]'
+                      : 'bg-[#9A5B25] hover:bg-[#7F4A1E]'
+                  }`}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>تفريغ وبدء نداء جديد</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {roundSuccessMsg && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900"
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                <span>{roundSuccessMsg}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRoundSuccessMsg('')}
+                aria-label="إغلاق الإشعار"
+                className="rounded-md p-1 hover:bg-emerald-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
 
           {/* Live Summary Cards */}
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
@@ -1316,6 +1560,23 @@ export function AttendanceView({
       <WhatsAppChooserModal
         target={whatsAppTarget}
         onClose={() => setWhatsAppTarget(null)}
+      />
+
+      <ResetAttendanceConfirmModal
+        isOpen={showResetModal}
+        phase={phase}
+        user={session.user}
+        activeRounds={activeRounds}
+        isSubmitting={isResettingPhase}
+        onClose={() => setShowResetModal(false)}
+        onConfirm={handleConfirmResetPhase}
+      />
+
+      <AttendanceRoundsModal
+        isOpen={showRoundsModal}
+        rounds={visibleRounds}
+        initialPhase={phase}
+        onClose={() => setShowRoundsModal(false)}
       />
     </div>
   );

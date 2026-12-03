@@ -8,6 +8,7 @@ import {
   Pencil,
   Phone,
   PhoneOff,
+  RotateCcw,
   Shield,
   Trash2,
   UserPlus,
@@ -31,6 +32,7 @@ interface AttendanceUsersManagerProps {
     canViewPhones: boolean;
     canTakeGoing: boolean;
     canTakeReturning: boolean;
+    canResetAttendance: boolean;
   }) => Promise<string | null>;
   onUpdateUser: (input: {
     userId: string;
@@ -40,6 +42,7 @@ interface AttendanceUsersManagerProps {
     canViewPhones?: boolean;
     canTakeGoing?: boolean;
     canTakeReturning?: boolean;
+    canResetAttendance?: boolean;
     active?: boolean;
   }) => Promise<string | null>;
   onDeleteUser: (userId: string) => Promise<string | null>;
@@ -64,6 +67,7 @@ export function AttendanceUsersManager({
   const [canTakeGoing, setCanTakeGoing] = useState(true);
   const [canTakeReturning, setCanTakeReturning] = useState(true);
   const [canViewPhones, setCanViewPhones] = useState(false);
+  const [canResetAttendance, setCanResetAttendance] = useState(false);
 
   const [isAdding, setIsAdding] = useState(false);
   const [formError, setFormError] = useState('');
@@ -76,6 +80,7 @@ export function AttendanceUsersManager({
   const [editCanTakeGoing, setEditCanTakeGoing] = useState(true);
   const [editCanTakeReturning, setEditCanTakeReturning] = useState(true);
   const [editCanViewPhones, setEditCanViewPhones] = useState(false);
+  const [editCanResetAttendance, setEditCanResetAttendance] = useState(false);
   const [editActive, setEditActive] = useState(true);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
@@ -117,6 +122,7 @@ export function AttendanceUsersManager({
         canViewPhones,
         canTakeGoing,
         canTakeReturning,
+        canResetAttendance,
       });
       if (err) {
         setFormError(err);
@@ -128,6 +134,7 @@ export function AttendanceUsersManager({
         setCanTakeGoing(true);
         setCanTakeReturning(true);
         setCanViewPhones(false);
+        setCanResetAttendance(false);
         showTempFeedback('تمت إضافة مسؤول الحضور بصلاحياته المحددة بنجاح.');
       }
     } finally {
@@ -144,6 +151,7 @@ export function AttendanceUsersManager({
     setEditCanTakeGoing(user.role === 'super_admin' ? true : user.canTakeGoing);
     setEditCanTakeReturning(user.role === 'super_admin' ? true : user.canTakeReturning);
     setEditCanViewPhones(user.role === 'super_admin' ? true : user.canViewPhones);
+    setEditCanResetAttendance(user.role === 'super_admin' ? true : Boolean(user.canResetAttendance));
     setEditActive(user.active !== false);
   };
 
@@ -174,6 +182,7 @@ export function AttendanceUsersManager({
         canViewPhones: user.role === 'super_admin' ? true : editCanViewPhones,
         canTakeGoing: user.role === 'super_admin' ? true : editCanTakeGoing,
         canTakeReturning: user.role === 'super_admin' ? true : editCanTakeReturning,
+        canResetAttendance: user.role === 'super_admin' ? true : editCanResetAttendance,
         active: user.role === 'super_admin' ? true : editActive,
       });
       if (err) {
@@ -304,9 +313,9 @@ export function AttendanceUsersManager({
           {/* Granular Permissions Box */}
           <div className="rounded-xl border border-[#E4DDD2] bg-[#FAF8F4] p-4">
             <p className="text-xs font-extrabold text-[#1E1A16]">
-              صلاحيات المراحل وأرقام الهواتف
+              صلاحيات المراحل والهواتف وتفريغ الجولات
             </p>
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <label
                 htmlFor="newAttCanGoing"
                 className="flex items-start gap-2.5 rounded-lg border border-[#E4DDD2] bg-white p-3 cursor-pointer hover:border-[#0B7285]"
@@ -369,6 +378,28 @@ export function AttendanceUsersManager({
                   </span>
                   <span className="mt-0.5 block text-[11px] text-[#6B6155]">
                     إظهار الرقم وأزرار الاتصال والواتساب
+                  </span>
+                </span>
+              </label>
+
+              <label
+                htmlFor="newAttCanReset"
+                className="flex items-start gap-2.5 rounded-lg border border-[#E4DDD2] bg-white p-3 cursor-pointer hover:border-amber-600"
+              >
+                <input
+                  id="newAttCanReset"
+                  type="checkbox"
+                  checked={canResetAttendance}
+                  onChange={(e) => setCanResetAttendance(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[#D4CBBF] accent-amber-600"
+                />
+                <span className="text-xs">
+                  <span className="flex items-center gap-1 font-bold text-[#1E1A16]">
+                    <RotateCcw className="h-3.5 w-3.5 text-amber-700" />
+                    <span>تفريغ الحضور وبدء نداء جديد</span>
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#6B6155]">
+                    حفظ النداء السابق وتفريغ القائمة لأخذ حضور جديد بلا حدود
                   </span>
                 </span>
               </label>
@@ -504,7 +535,7 @@ export function AttendanceUsersManager({
                     </div>
 
                     {!isSuper && (
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 rounded-lg border border-[#D4CBBF]/70 bg-white p-3">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 rounded-lg border border-[#D4CBBF]/70 bg-white p-3">
                         <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1E1A16] cursor-pointer">
                           <input
                             type="checkbox"
@@ -533,6 +564,16 @@ export function AttendanceUsersManager({
                             className="h-4 w-4 rounded border-[#D4CBBF] accent-emerald-600"
                           />
                           <span>إظهار الهواتف وواتساب</span>
+                        </label>
+
+                        <label className="inline-flex items-center gap-2 text-xs font-bold text-[#1E1A16] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editCanResetAttendance}
+                            onChange={(e) => setEditCanResetAttendance(e.target.checked)}
+                            className="h-4 w-4 rounded border-[#D4CBBF] accent-amber-600"
+                          />
+                          <span>تفريغ وبدء نداء جديد</span>
                         </label>
                       </div>
                     )}
@@ -592,6 +633,12 @@ export function AttendanceUsersManager({
                               <span className="inline-flex items-center gap-1 rounded-md border border-[#E4DDD2] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-semibold text-[#7A6F63]">
                                 <PhoneOff className="h-3 w-3" />
                                 <span>بدون هواتف</span>
+                              </span>
+                            )}
+                            {u.canResetAttendance && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                <RotateCcw className="h-3 w-3" />
+                                <span>تفريغ ونداء جديد</span>
                               </span>
                             )}
                           </>

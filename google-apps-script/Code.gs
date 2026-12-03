@@ -21,6 +21,8 @@ const SHEET_REGISTRATIONS = 'التسجيلات';
 const SHEET_SUMMARY = 'ملخص_الحسابات';
 const SHEET_ANALYTICS = 'إحصائيات_الزيارات';
 const SHEET_DELETED_ARCHIVE = 'أرشيف_المحذوفين';
+const SHEET_ATTENDANCE_ROUNDS = 'سجل_جولات_الحضور';
+const SHEET_ATTENDANCE_ROUND_DETAILS = 'تفاصيل_جولات_الحضور';
 const PROP_LAST_SEQ = 'LAST_QUEUE_SEQ_NO';
 const PROP_SHOW_AVAILABILITY = 'TRIP_SHOW_AVAILABILITY';
 const PROP_AVAILABILITY_VISIBILITY = 'TRIP_AVAILABILITY_VISIBILITY';
@@ -36,6 +38,7 @@ const PROP_COLOR_LIMIT_YELLOW = 'TRIP_LIMIT_COLOR_YELLOW';
 const PROP_COLOR_LIMIT_GREEN = 'TRIP_LIMIT_COLOR_GREEN';
 const PROP_ATTENDANCE_USERS = 'ATTENDANCE_USERS_LIST';
 const PROP_ATTENDANCE_SESSIONS = 'ATTENDANCE_SESSIONS_MAP';
+const PROP_ATTENDANCE_ACTIVE_ROUNDS = 'ATTENDANCE_ACTIVE_ROUNDS_V1';
 const PROP_ATTENDANCE_SUPER_USER = 'ATTENDANCE_SUPER_ADMIN_USER';
 const PROP_ATTENDANCE_SUPER_PASS = 'ATTENDANCE_SUPER_ADMIN_PASS';
 
@@ -93,6 +96,37 @@ const DELETED_ARCHIVE_HEADERS = [
   'تاريخ التسجيل',   // Col 14 (N)
   'تاريخ المسح',     // Col 15 (O)
   'سبب المسح',       // Col 16 (P)
+];
+
+const ATTENDANCE_ROUNDS_HEADERS = [
+  'معرف الجولة',    // Col 1  (A)
+  'رقم النداء',     // Col 2  (B)
+  'المرحلة',        // Col 3  (C)
+  'النطاق',         // Col 4  (D)
+  'الوقفة / ملاحظة', // Col 5  (E)
+  'وقت التفريغ',    // Col 6  (F)
+  'بواسطة',         // Col 7  (G)
+  'الحاضرون',       // Col 8  (H)
+  'الغائبون',       // Col 9  (I)
+  'الإجمالي',       // Col 10 (J)
+  'الباص الأول',    // Col 11 (K)
+  'الباص الثاني',   // Col 12 (L)
+  'تفاصيل_JSON',    // Col 13 (M)
+];
+
+const ATTENDANCE_ROUND_DETAILS_HEADERS = [
+  'معرف الجولة',    // Col 1 (A)
+  'رقم النداء',     // Col 2 (B)
+  'المرحلة',        // Col 3 (C)
+  'النطاق',         // Col 4 (D)
+  'الوقفة / ملاحظة', // Col 5 (E)
+  'وقت التفريغ',    // Col 6 (F)
+  'بواسطة',         // Col 7 (G)
+  'معرف الفرد',     // Col 8 (H)
+  'الاسم الثلاثي',  // Col 9 (I)
+  'الباص المسجل',   // Col 10 (J)
+  'الحالة',         // Col 11 (K)
+  'باص التحضير',    // Col 12 (L)
 ];
 
 const BUS_LABELS = { bus1: 'الباص الأول', bus2: 'الباص الثاني' };
@@ -1051,7 +1085,7 @@ function doPost(e) {
     try {
       const ssRead = getSpreadsheet_();
       const sheetRead = ensureRegistrationsSheet_(ssRead);
-      return jsonOutput_(handleGetAttendanceData_(sheetRead, payload));
+      return jsonOutput_(handleGetAttendanceData_(ssRead, sheetRead, payload));
     } catch (attReadErr) {
       return jsonOutput_({
         ok: false,
@@ -1111,7 +1145,11 @@ function doPost(e) {
     const sheet = ensureRegistrationsSheet_(ss);
 
     if (action === 'toggleAttendance') {
-      return jsonOutput_(handleToggleAttendance_(sheet, payload));
+      return jsonOutput_(handleToggleAttendance_(ss, sheet, payload));
+    }
+
+    if (action === 'resetAttendancePhase') {
+      return jsonOutput_(handleResetAttendancePhase_(ss, sheet, payload));
     }
 
     if (action === 'register' || action === 'create') {
@@ -2963,14 +3001,17 @@ function getAttendanceUsersList_() {
     var normPhones = isSuperItem ? true : Boolean(users[i].canViewPhones);
     var normGoing = isSuperItem ? true : users[i].canTakeGoing !== false;
     var normReturning = isSuperItem ? true : users[i].canTakeReturning !== false;
+    var normReset = isSuperItem ? true : Boolean(users[i].canResetAttendance);
     if (
       users[i].canViewPhones !== normPhones ||
       users[i].canTakeGoing !== normGoing ||
-      users[i].canTakeReturning !== normReturning
+      users[i].canTakeReturning !== normReturning ||
+      users[i].canResetAttendance !== normReset
     ) {
       users[i].canViewPhones = normPhones;
       users[i].canTakeGoing = normGoing;
       users[i].canTakeReturning = normReturning;
+      users[i].canResetAttendance = normReset;
       changed = true;
     }
   }
@@ -3001,6 +3042,7 @@ function getAttendanceUsersList_() {
       canViewPhones: true,
       canTakeGoing: true,
       canTakeReturning: true,
+      canResetAttendance: true,
       active: true,
       createdAt: Utilities.formatDate(new Date(), 'Africa/Cairo', 'yyyy/MM/dd HH:mm'),
     });
@@ -3141,6 +3183,171 @@ function userCanTakePhase_(user, phase) {
   return false;
 }
 
+function userCanResetAttendance_(user) {
+  return Boolean(user && (user.role === 'super_admin' || user.canResetAttendance === true));
+}
+
+function safeSheetText_(val) {
+  var s = String(val || '').trim();
+  if (!s) return '';
+  if (/^[=+\-@]/.test(s)) return "'" + s;
+  return s;
+}
+
+function getAttendanceActiveRounds_() {
+  var fallback = { going: { bus1: 1, bus2: 1 }, returning: { bus1: 1, bus2: 1 } };
+  var raw = PropertiesService.getScriptProperties().getProperty(PROP_ATTENDANCE_ACTIVE_ROUNDS);
+  if (!raw) return fallback;
+  try {
+    var parsed = JSON.parse(raw);
+    var g = parsed && parsed.going ? parsed.going : {};
+    var r = parsed && parsed.returning ? parsed.returning : {};
+    return {
+      going: {
+        bus1: Math.max(1, Math.floor(Number(g.bus1) || 1)),
+        bus2: Math.max(1, Math.floor(Number(g.bus2) || 1)),
+      },
+      returning: {
+        bus1: Math.max(1, Math.floor(Number(r.bus1) || 1)),
+        bus2: Math.max(1, Math.floor(Number(r.bus2) || 1)),
+      },
+    };
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function saveAttendanceActiveRounds_(rounds) {
+  PropertiesService.getScriptProperties().setProperty(
+    PROP_ATTENDANCE_ACTIVE_ROUNDS,
+    JSON.stringify(rounds)
+  );
+}
+
+function ensureAttendanceRoundsSheet_(ss) {
+  var sheet = ss.getSheetByName(SHEET_ATTENDANCE_ROUNDS);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_ATTENDANCE_ROUNDS);
+    sheet.setRightToLeft(true);
+    sheet.getRange(1, 1, 1, ATTENDANCE_ROUNDS_HEADERS.length).setValues([ATTENDANCE_ROUNDS_HEADERS]);
+    sheet.getRange(1, 1, 1, ATTENDANCE_ROUNDS_HEADERS.length).setFontWeight('bold').setBackground('#EDF8FA');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function ensureAttendanceRoundDetailsSheet_(ss) {
+  var sheet = ss.getSheetByName(SHEET_ATTENDANCE_ROUND_DETAILS);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_ATTENDANCE_ROUND_DETAILS);
+    sheet.setRightToLeft(true);
+    sheet
+      .getRange(1, 1, 1, ATTENDANCE_ROUND_DETAILS_HEADERS.length)
+      .setValues([ATTENDANCE_ROUND_DETAILS_HEADERS]);
+    sheet
+      .getRange(1, 1, 1, ATTENDANCE_ROUND_DETAILS_HEADERS.length)
+      .setFontWeight('bold')
+      .setBackground('#FAF4EC');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function readAttendanceRoundsForUser_(ss, user) {
+  var sheet = ss.getSheetByName(SHEET_ATTENDANCE_ROUNDS);
+  if (!sheet) return [];
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  var rows = sheet.getRange(2, 1, lastRow - 1, ATTENDANCE_ROUNDS_HEADERS.length).getValues();
+  var isBusHelper =
+    user && user.role !== 'super_admin' && (user.scope === 'bus1' || user.scope === 'bus2');
+  var list = [];
+
+  for (var i = rows.length - 1; i >= 0; i--) {
+    var row = rows[i];
+    var id = String(row[0] || '').trim();
+    if (!id) continue;
+
+    var roundNumber = Math.max(1, Math.floor(Number(row[1]) || 1));
+    var rawPhase = String(row[2] || '').trim();
+    var phase = rawPhase === 'returning' || rawPhase.indexOf('العودة') !== -1 ? 'returning' : 'going';
+    var rawScope = String(row[3] || '').trim();
+    var scope =
+      rawScope === 'bus1' || rawScope === 'الباص الأول'
+        ? 'bus1'
+        : rawScope === 'bus2' || rawScope === 'الباص الثاني'
+          ? 'bus2'
+          : 'all';
+
+    if (isBusHelper && scope !== 'all' && scope !== user.scope) {
+      continue;
+    }
+
+    var label = String(row[4] || '').replace(/^'/, '').trim();
+    var archivedAt = String(row[5] || '').trim();
+    var archivedBy = String(row[6] || '').replace(/^'/, '').trim();
+    var entries = [];
+    try {
+      var parsedEntries = JSON.parse(String(row[12] || '[]'));
+      if (Array.isArray(parsedEntries)) entries = parsedEntries;
+    } catch (e) {
+      entries = [];
+    }
+
+    if (isBusHelper && scope === 'all') {
+      entries = entries.filter(function (entry) {
+        return (
+          entry &&
+          !entry.isServant &&
+          (entry.bus === user.scope || entry.boardedBus === user.scope)
+        );
+      });
+    }
+
+    var totalCount = entries.length > 0 ? entries.length : Math.max(0, Number(row[9]) || 0);
+    var presentCount =
+      entries.length > 0
+        ? entries.filter(function (e) {
+            return Boolean(e && e.present);
+          }).length
+        : Math.max(0, Number(row[7]) || 0);
+    var absentCount = Math.max(0, totalCount - presentCount);
+    var bus1Total = entries.filter(function (e) {
+      return e && e.bus === 'bus1';
+    }).length;
+    var bus1Present = entries.filter(function (e) {
+      return e && e.bus === 'bus1' && e.present;
+    }).length;
+    var bus2Total = entries.filter(function (e) {
+      return e && e.bus === 'bus2';
+    }).length;
+    var bus2Present = entries.filter(function (e) {
+      return e && e.bus === 'bus2' && e.present;
+    }).length;
+
+    list.push({
+      id: id,
+      phase: phase,
+      scope: scope,
+      roundNumber: roundNumber,
+      label: label,
+      archivedAt: archivedAt,
+      archivedBy: archivedBy,
+      totalCount: totalCount,
+      presentCount: presentCount,
+      absentCount: absentCount,
+      bus1Present: bus1Present,
+      bus1Total: bus1Total,
+      bus2Present: bus2Present,
+      bus2Total: bus2Total,
+      entries: entries,
+    });
+  }
+
+  return list;
+}
+
 function parseAttendanceCell_(cellVal, fallbackBus) {
   var s = String(cellVal || '').trim();
   if (s.indexOf('حاضر') !== 0) {
@@ -3173,6 +3380,7 @@ function sanitizeAttendanceUser_(u) {
     canViewPhones: isSuper ? true : Boolean(u.canViewPhones),
     canTakeGoing: isSuper ? true : u.canTakeGoing !== false,
     canTakeReturning: isSuper ? true : u.canTakeReturning !== false,
+    canResetAttendance: isSuper ? true : Boolean(u.canResetAttendance),
     active: u.active !== false,
     createdAt: u.createdAt || '',
   };
@@ -3197,7 +3405,7 @@ function handleAttendanceLogout_(body) {
   return { ok: true, success: true };
 }
 
-function buildAttendancePayloadForUser_(sheet, user) {
+function buildAttendancePayloadForUser_(ss, sheet, user) {
   var rows = readRawRows_(sheet);
   var list = [];
   var allowPhones = userCanViewPhones_(user);
@@ -3298,6 +3506,8 @@ function buildAttendancePayloadForUser_(sheet, user) {
     success: true,
     user: sanitizeAttendanceUser_(user),
     members: list,
+    activeRounds: getAttendanceActiveRounds_(),
+    rounds: readAttendanceRoundsForUser_(ss, user),
     summary: {
       total: primaryList.length,
       goingPresent: goingPresent,
@@ -3317,7 +3527,7 @@ function buildAttendancePayloadForUser_(sheet, user) {
   return payload;
 }
 
-function handleGetAttendanceData_(sheet, body) {
+function handleGetAttendanceData_(ss, sheet, body) {
   var user = authenticateAttendanceRequest_(body);
   if (!user) {
     return {
@@ -3327,10 +3537,10 @@ function handleGetAttendanceData_(sheet, body) {
       error: 'انتهت الجلسة أو بيانات الدخول غير صحيحة',
     };
   }
-  return buildAttendancePayloadForUser_(sheet, user);
+  return buildAttendancePayloadForUser_(ss, sheet, user);
 }
 
-function handleToggleAttendance_(sheet, body) {
+function handleToggleAttendance_(ss, sheet, body) {
   var user = authenticateAttendanceRequest_(body);
   if (!user) {
     return {
@@ -3397,11 +3607,240 @@ function handleToggleAttendance_(sheet, body) {
       sheet.getRange(rowNum, colNumber).setValue(formatAttendanceCell_(present, recordedBus));
       SpreadsheetApp.flush();
 
-      return buildAttendancePayloadForUser_(sheet, user);
+      return buildAttendancePayloadForUser_(ss, sheet, user);
     }
   }
 
   return { ok: false, success: false, error: 'لم يتم العثور على الفرد المطلوب' };
+}
+
+/**
+ * تفريغ حضور مرحلة (الذهاب أو العودة) لبدء نداء جديد بلا عدد محدود:
+ * 1. التحقق الصارم من صلاحية canResetAttendance + صلاحية المرحلة + نطاق الباص.
+ * 2. حفظ نسخة كاملة ودائمة للنداء السابق في شيت «سجل_جولات_الحضور» و«تفاصيل_جولات_الحضور» (لا تُحذف أبداً).
+ * 3. تفريغ عمود المرحلة المختارة فقط للصفوف المطابقة للنطاق، دون المساس بالمرحلة الأخرى.
+ */
+function handleResetAttendancePhase_(ss, sheet, body) {
+  var user = authenticateAttendanceRequest_(body);
+  if (!user) {
+    return {
+      ok: false,
+      success: false,
+      unauthorized: true,
+      error: 'انتهت الجلسة أو غير مصرح لك بتفريغ الحضور',
+    };
+  }
+
+  if (!userCanResetAttendance_(user)) {
+    return {
+      ok: false,
+      success: false,
+      error: 'ليس لديك صلاحية تفريغ الحضور وبدء نداء جديد',
+    };
+  }
+
+  var phase = String(body.phase || '').trim();
+  if (phase !== 'going' && phase !== 'returning') {
+    return { ok: false, success: false, error: 'المرحلة المطلوبة غير صحيحة' };
+  }
+
+  if (!userCanTakePhase_(user, phase)) {
+    return {
+      ok: false,
+      success: false,
+      error:
+        phase === 'going'
+          ? 'ليس لديك صلاحية تفريغ حضور مرحلة الذهاب (المشية)'
+          : 'ليس لديك صلاحية تفريغ حضور مرحلة العودة (الرجعة)',
+    };
+  }
+
+  var requestedScope = String(body.targetScope || 'all').trim().toLowerCase();
+  if (['all', 'bus1', 'bus2'].indexOf(requestedScope) === -1) {
+    requestedScope = 'all';
+  }
+  // تقييد إلزامي لنطاق المساعدين المرتبطين بباص محدد من جهة السيرفر
+  var targetScope =
+    user.role === 'super_admin' || user.scope === 'all' ? requestedScope : user.scope;
+
+  var cleanLabel = String(body.label || '').trim().slice(0, 80);
+  var rows = readRawRows_(sheet);
+  var colIdx = phase === 'going' ? ATT_COL_GOING : ATT_COL_RETURN;
+  var colNumber = colIdx + 1;
+
+  var entries = [];
+  var nextColumnValues = [];
+  var anyCleared = false;
+
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    var currentCell = row[colIdx];
+    var nextCellVal = currentCell;
+
+    var regId = String(row[0] || '').trim();
+    var isCancelled = String(row[6] || '').trim() === 'نعم';
+    var testTag = String(row[16] || '').trim().toUpperCase();
+    var reqId = String(row[15] || '').trim();
+    var isTestRow = testTag === 'TEST' || reqId.indexOf('test_') === 0;
+
+    if (regId && !isCancelled && !isTestRow) {
+      var roleLabel = String(row[4] || '').trim();
+      var typeLabel = String(row[9] || '').trim();
+      var isServant = roleLabel === 'خادم' || typeLabel === 'خادم';
+      var rawBus = String(row[7] || '').trim();
+      var busCode = BUS_CODES[rawBus] || BUS_CODES[rawBus.toLowerCase()] || '';
+      var effectiveBus = isServant ? busCode : busCode || 'bus1';
+
+      var parsedCell = parseAttendanceCell_(currentCell, effectiveBus);
+      var matchesScope =
+        targetScope === 'all'
+          ? true
+          : !isServant &&
+            (effectiveBus === targetScope || parsedCell.recordedBus === targetScope);
+
+      if (matchesScope) {
+        entries.push({
+          memberId: String(row[1] || regId + '_' + i).trim(),
+          name: String(row[2] || '').trim(),
+          bus: effectiveBus,
+          isServant: isServant,
+          present: parsedCell.present,
+          boardedBus: parsedCell.present ? parsedCell.recordedBus || effectiveBus : '',
+        });
+        nextCellVal = 'غائب';
+        anyCleared = true;
+      }
+    }
+
+    nextColumnValues.push([nextCellVal]);
+  }
+
+  entries.sort(function (a, b) {
+    return a.name.localeCompare(b.name, 'ar');
+  });
+
+  var activeRounds = getAttendanceActiveRounds_();
+  var phaseRounds = activeRounds[phase];
+  var roundNumber =
+    targetScope === 'bus1'
+      ? phaseRounds.bus1
+      : targetScope === 'bus2'
+        ? phaseRounds.bus2
+        : Math.max(phaseRounds.bus1, phaseRounds.bus2);
+
+  if (targetScope === 'bus1') {
+    activeRounds[phase].bus1 = phaseRounds.bus1 + 1;
+  } else if (targetScope === 'bus2') {
+    activeRounds[phase].bus2 = phaseRounds.bus2 + 1;
+  } else {
+    activeRounds[phase].bus1 = roundNumber + 1;
+    activeRounds[phase].bus2 = roundNumber + 1;
+  }
+
+  var nowDate = new Date();
+  var archivedAt = Utilities.formatDate(nowDate, 'Africa/Cairo', 'yyyy/MM/dd HH:mm');
+  var roundId = 'rnd_' + phase + '_' + targetScope + '_' + roundNumber + '_' + nowDate.getTime();
+  var presentCount = entries.filter(function (e) {
+    return e.present;
+  }).length;
+  var totalCount = entries.length;
+  var absentCount = Math.max(0, totalCount - presentCount);
+  var bus1Total = entries.filter(function (e) {
+    return e.bus === 'bus1';
+  }).length;
+  var bus1Present = entries.filter(function (e) {
+    return e.bus === 'bus1' && e.present;
+  }).length;
+  var bus2Total = entries.filter(function (e) {
+    return e.bus === 'bus2';
+  }).length;
+  var bus2Present = entries.filter(function (e) {
+    return e.bus === 'bus2' && e.present;
+  }).length;
+
+  var phaseArabic = phase === 'going' ? 'الذهاب (المشية)' : 'العودة (الرجعة)';
+  var scopeArabic =
+    targetScope === 'bus1' ? 'الباص الأول' : targetScope === 'bus2' ? 'الباص الثاني' : 'كل الباصات';
+
+  // 1. الحفظ الدائم في شيت سجل_جولات_الحضور (إضافة فقط بدون أي مسح)
+  var roundsSheet = ensureAttendanceRoundsSheet_(ss);
+  roundsSheet.appendRow([
+    roundId,
+    roundNumber,
+    phaseArabic,
+    scopeArabic,
+    safeSheetText_(cleanLabel),
+    archivedAt,
+    safeSheetText_(user.displayName || user.username),
+    presentCount,
+    absentCount,
+    totalCount,
+    bus1Present + '/' + bus1Total,
+    bus2Present + '/' + bus2Total,
+    JSON.stringify(entries),
+  ]);
+
+  // 2. الحفظ التفصيلي المقروء لكل فرد في شيت تفاصيل_جولات_الحضور
+  if (entries.length > 0) {
+    var detailsSheet = ensureAttendanceRoundDetailsSheet_(ss);
+    var detailRows = entries.map(function (e) {
+      var registeredBusLabel = e.isServant
+        ? 'خادم'
+        : e.bus
+          ? BUS_LABELS[e.bus] || e.bus
+          : '—';
+      var boardedBusLabel = e.present
+        ? e.boardedBus
+          ? BUS_LABELS[e.boardedBus] || e.boardedBus
+          : registeredBusLabel
+        : '—';
+      return [
+        roundId,
+        roundNumber,
+        phaseArabic,
+        scopeArabic,
+        safeSheetText_(cleanLabel),
+        archivedAt,
+        safeSheetText_(user.displayName || user.username),
+        e.memberId,
+        safeSheetText_(e.name),
+        registeredBusLabel,
+        e.present ? 'حاضر' : 'غائب',
+        boardedBusLabel,
+      ];
+    });
+    detailsSheet
+      .getRange(detailsSheet.getLastRow() + 1, 1, detailRows.length, ATTENDANCE_ROUND_DETAILS_HEADERS.length)
+      .setValues(detailRows);
+  }
+
+  // 3. تفريغ عمود المرحلة المختارة فقط بعد التأكد من الحفظ الدائم
+  if (anyCleared && nextColumnValues.length > 0) {
+    sheet.getRange(2, colNumber, nextColumnValues.length, 1).setValues(nextColumnValues);
+  }
+
+  saveAttendanceActiveRounds_(activeRounds);
+  SpreadsheetApp.flush();
+
+  var response = buildAttendancePayloadForUser_(ss, sheet, user);
+  response.archivedRound = {
+    id: roundId,
+    phase: phase,
+    scope: targetScope,
+    roundNumber: roundNumber,
+    label: cleanLabel,
+    archivedAt: archivedAt,
+    archivedBy: user.displayName || user.username,
+    totalCount: totalCount,
+    presentCount: presentCount,
+    absentCount: absentCount,
+    bus1Present: bus1Present,
+    bus1Total: bus1Total,
+    bus2Present: bus2Present,
+    bus2Total: bus2Total,
+    entries: entries,
+  };
+  return response;
 }
 
 function handleGetAttendanceUsers_(body) {
@@ -3435,6 +3874,7 @@ function handleAddAttendanceUser_(body) {
   var canViewPhones = Boolean(body.canViewPhones);
   var canTakeGoing = body.canTakeGoing !== false;
   var canTakeReturning = body.canTakeReturning !== false;
+  var canResetAttendance = Boolean(body.canResetAttendance);
 
   if (!displayName || !newUsername || !newPassword) {
     return { ok: false, success: false, error: 'يجب إدخال الاسم واسم المستخدم وكلمة المرور' };
@@ -3476,6 +3916,7 @@ function handleAddAttendanceUser_(body) {
     canViewPhones: canViewPhones,
     canTakeGoing: canTakeGoing,
     canTakeReturning: canTakeReturning,
+    canResetAttendance: canResetAttendance,
     active: true,
     createdAt: Utilities.formatDate(new Date(), 'Africa/Cairo', 'yyyy/MM/dd HH:mm'),
   });
@@ -3548,6 +3989,9 @@ function handleUpdateAttendanceUser_(body) {
         }
         users[i].canTakeGoing = nextGoing;
         users[i].canTakeReturning = nextReturning;
+        if (typeof body.canResetAttendance === 'boolean') {
+          users[i].canResetAttendance = body.canResetAttendance;
+        }
         if (typeof body.active === 'boolean') {
           users[i].active = body.active;
           if (!body.active) {

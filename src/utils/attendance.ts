@@ -1,10 +1,15 @@
 import {
+  ATTENDANCE_ACTIVE_ROUNDS_STORAGE_KEY,
   ATTENDANCE_MARKS_STORAGE_KEY,
+  ATTENDANCE_ROUNDS_STORAGE_KEY,
   ATTENDANCE_USERS_STORAGE_KEY,
   LABELS,
+  type AttendanceActiveRounds,
   type AttendanceMember,
   type AttendancePhase,
   type AttendanceRole,
+  type AttendanceRoundArchive,
+  type AttendanceRoundMemberEntry,
   type AttendanceScope,
   type AttendanceSummary,
   type AttendanceUser,
@@ -76,6 +81,45 @@ export function canUserTakePhase(
   if (!user) return false;
   if (user.role === 'super_admin') return true;
   return phase === 'going' ? Boolean(user.canTakeGoing) : Boolean(user.canTakeReturning);
+}
+
+export function canUserResetAttendance(
+  user: Pick<AttendanceUser, 'role' | 'canResetAttendance'> | null | undefined
+): boolean {
+  if (!user) return false;
+  return user.role === 'super_admin' || Boolean(user.canResetAttendance);
+}
+
+export function canUserResetPhase(
+  user:
+    | Pick<AttendanceUser, 'role' | 'canResetAttendance' | 'canTakeGoing' | 'canTakeReturning'>
+    | null
+    | undefined,
+  phase: AttendancePhase
+): boolean {
+  return canUserResetAttendance(user) && canUserTakePhase(user, phase);
+}
+
+export function resolveAllowedResetScopes(
+  user: Pick<AttendanceUser, 'role' | 'scope'> | null | undefined
+): AttendanceScope[] {
+  if (!user) return [];
+  if (user.role === 'super_admin' || user.scope === 'all') {
+    return ['all', 'bus1', 'bus2'];
+  }
+  return [user.scope];
+}
+
+export const DEFAULT_ATTENDANCE_ACTIVE_ROUNDS: AttendanceActiveRounds = {
+  going: { bus1: 1, bus2: 1 },
+  returning: { bus1: 1, bus2: 1 },
+};
+
+export function createDefaultAttendanceActiveRounds(): AttendanceActiveRounds {
+  return {
+    going: { bus1: 1, bus2: 1 },
+    returning: { bus1: 1, bus2: 1 },
+  };
 }
 
 export function getAllowedPhasesForUser(
@@ -302,8 +346,115 @@ export function normalizeAttendanceUser(raw: unknown): AttendanceUser | null {
     canViewPhones: role === 'super_admin' ? true : Boolean(obj.canViewPhones),
     canTakeGoing: role === 'super_admin' ? true : obj.canTakeGoing !== false,
     canTakeReturning: role === 'super_admin' ? true : obj.canTakeReturning !== false,
+    canResetAttendance: role === 'super_admin' ? true : Boolean(obj.canResetAttendance),
     active: obj.active !== false,
     createdAt: String(obj.createdAt || '').trim(),
+  };
+}
+
+function normalizePositiveRoundInt(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 1) return 1;
+  return Math.floor(num);
+}
+
+export function normalizeAttendanceActiveRounds(raw: unknown): AttendanceActiveRounds {
+  if (!raw || typeof raw !== 'object') return createDefaultAttendanceActiveRounds();
+  const obj = raw as Record<string, unknown>;
+  const rawGoing = (obj.going && typeof obj.going === 'object'
+    ? obj.going
+    : {}) as Record<string, unknown>;
+  const rawReturning = (obj.returning && typeof obj.returning === 'object'
+    ? obj.returning
+    : {}) as Record<string, unknown>;
+
+  return {
+    going: {
+      bus1: normalizePositiveRoundInt(rawGoing.bus1),
+      bus2: normalizePositiveRoundInt(rawGoing.bus2),
+    },
+    returning: {
+      bus1: normalizePositiveRoundInt(rawReturning.bus1),
+      bus2: normalizePositiveRoundInt(rawReturning.bus2),
+    },
+  };
+}
+
+export function normalizeAttendanceRoundArchive(raw: unknown): AttendanceRoundArchive | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = String(obj.id || '').trim();
+  if (!id) return null;
+
+  const phase: AttendancePhase = obj.phase === 'returning' ? 'returning' : 'going';
+  const rawScope = String(obj.scope || 'all').trim().toLowerCase();
+  const scope: AttendanceScope =
+    rawScope === 'bus1' || rawScope === 'bus2' || rawScope === 'all' ? rawScope : 'all';
+
+  const entries: AttendanceRoundMemberEntry[] = Array.isArray(obj.entries)
+    ? obj.entries
+        .map((item): AttendanceRoundMemberEntry | null => {
+          if (!item || typeof item !== 'object') return null;
+          const e = item as Record<string, unknown>;
+          const memberId = String(e.memberId || '').trim();
+          const name = String(e.name || '').trim();
+          if (!memberId && !name) return null;
+          const bus = normalizeBusValue(e.bus);
+          const present = Boolean(e.present);
+          const boardedBus = present ? normalizeBusValue(e.boardedBus) || bus : '';
+          return {
+            memberId,
+            name,
+            bus,
+            isServant: Boolean(e.isServant),
+            present,
+            boardedBus,
+          };
+        })
+        .filter((e): e is AttendanceRoundMemberEntry => Boolean(e))
+    : [];
+
+  const totalCount =
+    typeof obj.totalCount === 'number' && Number.isFinite(obj.totalCount)
+      ? Math.max(0, Math.floor(obj.totalCount))
+      : entries.length;
+  const presentCount =
+    typeof obj.presentCount === 'number' && Number.isFinite(obj.presentCount)
+      ? Math.max(0, Math.floor(obj.presentCount))
+      : entries.filter((e) => e.present).length;
+  const absentCount =
+    typeof obj.absentCount === 'number' && Number.isFinite(obj.absentCount)
+      ? Math.max(0, Math.floor(obj.absentCount))
+      : Math.max(0, totalCount - presentCount);
+
+  return {
+    id,
+    phase,
+    scope,
+    roundNumber: normalizePositiveRoundInt(obj.roundNumber),
+    label: String(obj.label || '').trim().slice(0, 80),
+    archivedAt: String(obj.archivedAt || '').trim(),
+    archivedBy: String(obj.archivedBy || '').trim(),
+    totalCount,
+    presentCount,
+    absentCount,
+    bus1Present:
+      typeof obj.bus1Present === 'number' && Number.isFinite(obj.bus1Present)
+        ? Math.max(0, Math.floor(obj.bus1Present))
+        : entries.filter((e) => e.bus === 'bus1' && e.present).length,
+    bus1Total:
+      typeof obj.bus1Total === 'number' && Number.isFinite(obj.bus1Total)
+        ? Math.max(0, Math.floor(obj.bus1Total))
+        : entries.filter((e) => e.bus === 'bus1').length,
+    bus2Present:
+      typeof obj.bus2Present === 'number' && Number.isFinite(obj.bus2Present)
+        ? Math.max(0, Math.floor(obj.bus2Present))
+        : entries.filter((e) => e.bus === 'bus2' && e.present).length,
+    bus2Total:
+      typeof obj.bus2Total === 'number' && Number.isFinite(obj.bus2Total)
+        ? Math.max(0, Math.floor(obj.bus2Total))
+        : entries.filter((e) => e.bus === 'bus2').length,
+    entries,
   };
 }
 
@@ -555,12 +706,14 @@ export async function loadLocalAttendanceUsers(): Promise<StoredLocalAttendanceU
               canViewPhones: isSuper ? true : Boolean(item.canViewPhones),
               canTakeGoing: isSuper ? true : item.canTakeGoing !== false,
               canTakeReturning: isSuper ? true : item.canTakeReturning !== false,
+              canResetAttendance: isSuper ? true : Boolean(item.canResetAttendance),
               active: item.active !== false,
             };
             if (
               normalized.canViewPhones !== item.canViewPhones ||
               normalized.canTakeGoing !== item.canTakeGoing ||
-              normalized.canTakeReturning !== item.canTakeReturning
+              normalized.canTakeReturning !== item.canTakeReturning ||
+              normalized.canResetAttendance !== item.canResetAttendance
             ) {
               changed = true;
             }
@@ -591,6 +744,7 @@ export async function loadLocalAttendanceUsers(): Promise<StoredLocalAttendanceU
       canViewPhones: true,
       canTakeGoing: true,
       canTakeReturning: true,
+      canResetAttendance: true,
       active: true,
       createdAt,
     });
@@ -623,8 +777,214 @@ export function toPublicAttendanceUser(user: StoredLocalAttendanceUser): Attenda
     canViewPhones: isSuper ? true : Boolean(user.canViewPhones),
     canTakeGoing: isSuper ? true : user.canTakeGoing !== false,
     canTakeReturning: isSuper ? true : user.canTakeReturning !== false,
+    canResetAttendance: isSuper ? true : Boolean(user.canResetAttendance),
     active: user.active !== false,
     createdAt: user.createdAt,
+  };
+}
+
+export function formatAttendanceTimestamp(date: Date = new Date()): string {
+  return `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, '0')}/${String(
+    date.getDate()
+  ).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(
+    date.getMinutes()
+  ).padStart(2, '0')}`;
+}
+
+export function loadLocalAttendanceRounds(): AttendanceRoundArchive[] {
+  try {
+    const raw = localStorage.getItem(ATTENDANCE_ROUNDS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(normalizeAttendanceRoundArchive)
+      .filter((item): item is AttendanceRoundArchive => Boolean(item));
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalAttendanceRounds(rounds: AttendanceRoundArchive[]): void {
+  try {
+    localStorage.setItem(ATTENDANCE_ROUNDS_STORAGE_KEY, JSON.stringify(rounds));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadLocalActiveRounds(): AttendanceActiveRounds {
+  try {
+    const raw = localStorage.getItem(ATTENDANCE_ACTIVE_ROUNDS_STORAGE_KEY);
+    if (!raw) return createDefaultAttendanceActiveRounds();
+    return normalizeAttendanceActiveRounds(JSON.parse(raw));
+  } catch {
+    return createDefaultAttendanceActiveRounds();
+  }
+}
+
+export function saveLocalActiveRounds(activeRounds: AttendanceActiveRounds): void {
+  try {
+    localStorage.setItem(ATTENDANCE_ACTIVE_ROUNDS_STORAGE_KEY, JSON.stringify(activeRounds));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/**
+ * Filters archived rounds and their entries strictly according to the user's bus scope.
+ */
+export function filterRoundsForUser(
+  rounds: AttendanceRoundArchive[],
+  user: Pick<AttendanceUser, 'role' | 'scope'> | null | undefined
+): AttendanceRoundArchive[] {
+  if (!user) return [];
+  if (user.role === 'super_admin' || user.scope === 'all') {
+    return rounds;
+  }
+  const busScope = user.scope;
+  return rounds
+    .filter((r) => r.scope === 'all' || r.scope === busScope)
+    .map((r) => {
+      if (r.scope === busScope) return r;
+      const scopedEntries = r.entries.filter(
+        (e) => !e.isServant && (e.bus === busScope || e.boardedBus === busScope)
+      );
+      const presentCount = scopedEntries.filter((e) => e.present).length;
+      const totalCount = scopedEntries.length;
+      return {
+        ...r,
+        entries: scopedEntries,
+        totalCount,
+        presentCount,
+        absentCount: Math.max(0, totalCount - presentCount),
+      };
+    });
+}
+
+/**
+ * Pure multi-round reset for Local Mode:
+ * - Permanently snapshots the current round for the selected phase & scope (never drops prior rounds).
+ * - Clears ONLY the target phase's attendance marks for affected passengers.
+ * - Increments active round number(s) so attendance can be taken unlimited times.
+ */
+export function resetLocalAttendancePhase(params: {
+  registrations: RegistrationRecord[];
+  marks: AttendanceMarksMap;
+  activeRounds: AttendanceActiveRounds;
+  existingRounds: AttendanceRoundArchive[];
+  phase: AttendancePhase;
+  targetScope: AttendanceScope;
+  archivedBy: string;
+  label?: string;
+  now?: Date;
+}): {
+  archive: AttendanceRoundArchive;
+  nextMarks: AttendanceMarksMap;
+  nextActiveRounds: AttendanceActiveRounds;
+  nextRounds: AttendanceRoundArchive[];
+} {
+  const {
+    registrations,
+    marks,
+    activeRounds,
+    existingRounds,
+    phase,
+    targetScope,
+    archivedBy,
+    label = '',
+    now = new Date(),
+  } = params;
+
+  const entries: AttendanceRoundMemberEntry[] = [];
+  const nextMarks: AttendanceMarksMap = { ...marks };
+
+  for (const reg of registrations) {
+    if (reg.isTest) continue;
+    for (const m of reg.members) {
+      if (m.cancelled) continue;
+      const isServant = Boolean(reg.isServant);
+      const bus: BusKey | '' = isServant ? '' : (getMemberBus(m, reg) ?? '');
+      const currentEntry = marks[m.id];
+      const present = phase === 'going' ? Boolean(currentEntry?.going) : Boolean(currentEntry?.returning);
+      const recordedBus: BusKey | '' = present
+        ? (phase === 'going' ? currentEntry?.goingBus : currentEntry?.returnBus) || bus
+        : '';
+
+      const matchesScope =
+        targetScope === 'all'
+          ? true
+          : !isServant && (bus === targetScope || recordedBus === targetScope);
+
+      if (!matchesScope) continue;
+
+      entries.push({
+        memberId: m.id,
+        name: m.name,
+        bus,
+        isServant,
+        present,
+        boardedBus: recordedBus,
+      });
+
+      const prev = nextMarks[m.id] ?? { going: false, returning: false, goingBus: '', returnBus: '' };
+      nextMarks[m.id] =
+        phase === 'going'
+          ? { ...prev, going: false, goingBus: '' }
+          : { ...prev, returning: false, returnBus: '' };
+    }
+  }
+
+  entries.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+
+  const phaseRounds = activeRounds[phase];
+  const roundNumber =
+    targetScope === 'bus1'
+      ? phaseRounds.bus1
+      : targetScope === 'bus2'
+        ? phaseRounds.bus2
+        : Math.max(phaseRounds.bus1, phaseRounds.bus2);
+
+  const nextPhaseRounds =
+    targetScope === 'bus1'
+      ? { ...phaseRounds, bus1: phaseRounds.bus1 + 1 }
+      : targetScope === 'bus2'
+        ? { ...phaseRounds, bus2: phaseRounds.bus2 + 1 }
+        : { bus1: roundNumber + 1, bus2: roundNumber + 1 };
+
+  const nextActiveRounds: AttendanceActiveRounds = {
+    going: phase === 'going' ? nextPhaseRounds : { ...activeRounds.going },
+    returning: phase === 'returning' ? nextPhaseRounds : { ...activeRounds.returning },
+  };
+
+  const presentCount = entries.filter((e) => e.present).length;
+  const totalCount = entries.length;
+  const bus1Entries = entries.filter((e) => e.bus === 'bus1');
+  const bus2Entries = entries.filter((e) => e.bus === 'bus2');
+
+  const archive: AttendanceRoundArchive = {
+    id: `rnd_${phase}_${targetScope}_${roundNumber}_${now.getTime()}`,
+    phase,
+    scope: targetScope,
+    roundNumber,
+    label: label.trim().slice(0, 80),
+    archivedAt: formatAttendanceTimestamp(now),
+    archivedBy: archivedBy.trim() || 'منظم',
+    totalCount,
+    presentCount,
+    absentCount: Math.max(0, totalCount - presentCount),
+    bus1Present: bus1Entries.filter((e) => e.present).length,
+    bus1Total: bus1Entries.length,
+    bus2Present: bus2Entries.filter((e) => e.present).length,
+    bus2Total: bus2Entries.length,
+    entries,
+  };
+
+  return {
+    archive,
+    nextMarks,
+    nextActiveRounds,
+    nextRounds: [archive, ...existingRounds],
   };
 }
 
